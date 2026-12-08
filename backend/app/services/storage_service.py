@@ -3,6 +3,7 @@
 libvirt is the source of truth; pools and volumes are mirrored into the
 database so the API can expose stable integer IDs.
 """
+import hashlib
 import logging
 import os
 import re
@@ -181,8 +182,10 @@ class StorageService:
         return self.download_to_pool(db, task, url, self.iso_name(name or urlparse(url).path))
 
     def download_to_pool(self, db: Session, task: Task, url: str, name: str,
-                         on_progress: Optional[Callable[[int], None]] = None) -> Dict[str, Any]:
+                         on_progress: Optional[Callable[[int], None]] = None,
+                         sha256: Optional[str] = None) -> Dict[str, Any]:
         """Download a URL into a new volume of the default pool, reporting task progress.
+        sha256: expected checksum; on a mismatch the volume is deleted and the download fails.
 
         Streams straight into libvirt when the server announces the size; otherwise
         (no Content-Length) the file is first spooled to DATA_DIR, then uploaded.
@@ -208,7 +211,15 @@ class StorageService:
         with httpx.stream("GET", url, headers=headers, follow_redirects=True, timeout=60) as resp:
             resp.raise_for_status()
             size = int(resp.headers.get("content-length") or 0)
-            chunks = resp.iter_raw(1024 * 1024)
+            digest = hashlib.sha256() if sha256 else None
+
+            def hashed(raw):
+                for chunk in raw:
+                    if digest:
+                        digest.update(chunk)
+                    yield chunk
+
+            chunks = hashed(resp.iter_raw(1024 * 1024))
 
             if size:
                 received = 0
@@ -233,6 +244,9 @@ class StorageService:
                     spool.seek(0)
                     path = libvirt_client.upload_volume(pool_name, name, size, spool)
 
+        if digest and digest.hexdigest() != sha256.lower():
+            libvirt_client.delete_volume_by_path(path)
+            raise ValueError(f"Checksum mismatch for {name}: got sha256 {digest.hexdigest()}, expected {sha256}")
         libvirt_client.refresh_pool(pool_name)
         return {"path": path, "size": size}
 

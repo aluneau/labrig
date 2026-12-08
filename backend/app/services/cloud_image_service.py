@@ -17,6 +17,7 @@ from app.database import serialized
 from app.libvirt_client import libvirt_client
 from app.models import CloudImage, Task
 from app.schemas import CloudImageDownload, TaskCreate
+from app.services.rhel_service import API_URL as RHEL_API_URL, MAJORS as RHEL_MAJORS, rhel_service
 
 # Verified download URLs (x86_64). "url" may be overridden with a custom one.
 DISTRIBUTIONS: List[Dict[str, Any]] = [
@@ -40,14 +41,19 @@ DISTRIBUTIONS: List[Dict[str, Any]] = [
         "10-stream": "https://cloud.centos.org/centos/10-stream/x86_64/images/CentOS-Stream-GenericCloud-10-latest.x86_64.qcow2",
         "9-stream": "https://cloud.centos.org/centos/9-stream/x86_64/images/CentOS-Stream-GenericCloud-9-latest.x86_64.qcow2",
     }},
+    # Red Hat Enterprise Linux: KVM guest image through the Red Hat API (offline token, rhel_service). A major
+    # means its latest minor; a "9.4"-style version picks that release. VMs get registered by cloud-init.
+    {"name": "rhel", "label": "Red Hat Enterprise Linux", "requires": "rhel_token",
+     "versions": {v: "" for v in RHEL_MAJORS}},
 ]
+RHEL_VERSION_RE = re.compile(r"(8|9|10)(\.\d{1,2})?")
 
 
 class CloudImageService:
 
     def get_distributions(self) -> List[Dict[str, Any]]:
         return [
-            {"name": d["name"], "label": d["label"],
+            {"name": d["name"], "label": d["label"], "requires": d.get("requires"),
              "versions": [{"version": v, "url": u} for v, u in d["versions"].items()]}
             for d in DISTRIBUTIONS
         ]
@@ -81,6 +87,13 @@ class CloudImageService:
         from app.services.task_service import task_service
 
         url = data.url
+        if data.distribution == "rhel" and not url:
+            if not RHEL_VERSION_RE.fullmatch(data.version):
+                raise ValueError("RHEL version: a major (10, 9, 8) for its latest release, or a release like 9.4")
+            if not rhel_service.status()["offline_token"]:
+                raise ValueError("Downloading RHEL needs a Red Hat offline token: set it in Storage > Cloud images > "
+                                 "Red Hat account (generate one at access.redhat.com/management/api)")
+            url = f"{RHEL_API_URL}/images/rhel/{data.version}/x86_64"
         if not url:
             dist = next((d for d in DISTRIBUTIONS if d["name"] == data.distribution), None)
             url = dist and dist["versions"].get(data.version)
@@ -122,7 +135,14 @@ class CloudImageService:
             db.commit()
 
         try:
-            result = storage_service.download_to_pool(db, task, image.url, image.name, on_progress)
+            url, sha256 = image.url, None
+            if image.distribution == "rhel" and image.url.startswith(RHEL_API_URL):
+                found = rhel_service.find_image(image.version)
+                url, sha256 = rhel_service.signed_url(found["href"]), found.get("checksum")
+                image.description = image.description or f"{found['filename']} (RHEL {found['version']})"
+                image.checksum = sha256
+                db.commit()
+            result = storage_service.download_to_pool(db, task, url, image.name, on_progress, sha256=sha256)
         except Exception:
             image.status = "error"
             db.commit()

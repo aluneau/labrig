@@ -1,7 +1,7 @@
 """API Router"""
 from fastapi import APIRouter
 
-from app.api.v1.endpoints import auth, vms, vm_devices, storage, networks, hosts, tasks, events, groups, clusters, openshift, templates, logs, bmh, snapshots
+from app.api.v1.endpoints import auth, vms, vm_devices, storage, networks, hosts, tasks, events, groups, clusters, openshift, templates, logs, bmh, snapshots, rhel
 
 api_router = APIRouter()
 
@@ -23,5 +23,6 @@ api_router.include_router(groups.router, prefix="/groups", tags=["groups"])
 api_router.include_router(openshift.router, prefix="/openshift", tags=["openshift"])
 api_router.include_router(openshift.cluster_router, prefix="/clusters/{cluster_id}/openshift", tags=["openshift"])
 api_router.include_router(clusters.router, prefix="/clusters", tags=["clusters"])
+api_router.include_router(rhel.router, prefix="/rhel", tags=["rhel"])
 api_router.include_router(templates.router, prefix="/templates", tags=["templates"])
 api_router.include_router(bmh.router, prefix="/bare-metal-hosts", tags=["bare-metal"])

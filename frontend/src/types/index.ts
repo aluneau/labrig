@@ -214,7 +214,31 @@ export interface CloudImage {
 export interface CloudImageDistribution {
   name: string;
   label: string;
+  requires?: 'rhel_token' | null; // rhel: needs the Red Hat account (offline token)
   versions: { version: string; url: string }[];
+}
+
+// Red Hat account (RHEL image downloads + VM registration); secrets are write-only
+export interface RhelStatus {
+  offline_token: boolean;
+  registration?: 'activation_key' | 'password' | null;
+  org_id?: string | null;
+  username?: string | null;
+  activation_key: boolean;
+  password: boolean;
+}
+
+export interface RhelCredentialsIn {
+  offline_token?: string | null;
+  org_id?: string | null;
+  activation_key?: string | null;
+  username?: string | null;
+  password?: string | null;
+}
+
+export interface RhelCheck {
+  ok: boolean;
+  latest: Record<string, string | null>;
 }
 
 export interface CloudImageDownload {

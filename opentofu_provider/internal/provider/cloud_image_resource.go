@@ -47,7 +47,7 @@ func (r *cloudImageResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			"An image that is already downloaded is adopted instead of downloaded again.",
 		Attributes: map[string]schema.Attribute{
 			"id":           schema.StringAttribute{Computed: true, PlanModifiers: keep},
-			"distribution": schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "ubuntu, debian, almalinux, rocky, centos, or any name with a custom url."},
+			"distribution": schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "ubuntu, debian, almalinux, rocky, centos, rhel (needs the Red Hat account: version 10|9|8 or a release like 9.4), or any name with a custom url."},
 			"version":      schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "e.g. 24.04, 13, 9, 10-stream."},
 			"url": schema.StringAttribute{
 				Optional: true, Computed: true, Description: "Download URL; defaults to the known URL for distribution/version.",

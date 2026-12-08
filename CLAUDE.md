@@ -80,6 +80,7 @@ docs/snapshots.md     VM + lab group snapshots: memory included, group revert + 
 docs/logs.md          log viewer + diagnostics: sources, filters, known-problems rules, pod logs, adding a rule
 docs/mcp.md           AI assistants: MCP endpoint, Claude Code / Desktop / Cursor / VS Code setup, tools
 docs/budget.md        host resource budget: services/budget.py `enforce()` once per API request (`budget.request(force)` in the create endpoints, never in tasks) -> 409 + `force=true`; dry run POST /hosts/budget (UI "Host resources" line); OpenShift keeps its own rule
+docs/rhel.md          RHEL VMs: Red Hat account (offline token, activation key or login), KVM guest image download, registration
 docs/updates.md       release installs (/opt/vm-manager), vm-manager-update, GitHub releases (CI, nightly), Host page Update now
 opentofu_provider/    Go provider (terraform-plugin-framework): vmmanager_cloud_image, _network, _vm, _disk, _nic, _group, _wireguard_peer, _cluster, _sriov_pf, _acm_managed_cluster
 examples/opentofu/    lab (network with DHCP reservations + 2 Debian VMs), devices (disk, ISO, boot order), group (lab group), disconnected (registry + egress), disconnected-kubeadm, router-cases (split DNS, proxy, MTU), ipv6 (dual stack group), sriov-pool, k3s, kubeadm (clusters), acm (hub + imported kubeadm)
@@ -380,6 +381,11 @@ e2e/                  Playwright browser tests against the real app (see below)
   removed members or nodes) or a VM lacks the snapshot. VM revert of a memory snapshot uses `REVERT_RUNNING` (group
   snapshots are taken paused). `delete_vm` with kept disks deletes the snapshots first (their data is in the qcow2).
   Cluster rows are not snapshotted (same VM set = still consistent). No OpenTofu resource (imperative).
+- **RHEL** (docs/rhel.md, `rhel_service`, endpoints `/rhel/credentials|check`): `DATA_DIR/rhel/credentials.json` 0600
+  (offline token, org + activation key or username + password; status returns flags only). Cloud image `rhel`
+  (version major = latest minor, probed downwards, or `9.4`): `image.url` = the API list URL, the task resolves the KVM
+  guest image's signed CDN URL at start + sha256 check (`download_to_pool(sha256=)`). `vm_service.create_vm` injects
+  cloud-init `rh_subscription` for every VM from a `rhel` image (members / cluster nodes included). Routers never RHEL.
 - **Power history** (`services/power_history`, `GET /vms/{id}/power-history`, MCP `vm_power_history`): the app's own
   start / stop / reboot calls (`libvirt_client`, tagged with the task via `set_actor` in task_service), BMC emulator
   actions (`bmc-actions.jsonl`), libvirt lifecycle events (in memory; gaps while no connection is open). The app has no

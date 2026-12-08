@@ -1,7 +1,7 @@
 import {
   VM, VMCreate, VMUpdate, VMDetail, VMPowerAction, ConsoleInfo, DeviceChange, VMBootUpdate, VMDiskCreate,
   StoragePool, StoragePoolCreate, Volume, VolumeCreate, ISOImage,
-  CloudImage, CloudImageDistribution, CloudImageDownload,
+  CloudImage, CloudImageDistribution, CloudImageDownload, RhelStatus, RhelCredentialsIn, RhelCheck,
   GroupSnapshotList, SnapshotCreate, VMSnapshotList,
   Network, NetworkCreate, NetworkDetail, NetworkConfig, NetworkUpdate, DHCPHost, Task, HostInfo, HostResources, HostDnsStatus,
   HostDnsRecord, HostDnsRecordCreate,
@@ -137,6 +137,14 @@ export const storageApi = {
   cloudImageDistributions: () => request<CloudImageDistribution[]>('/storage/cloud-images/distributions'),
   downloadCloudImage: (data: CloudImageDownload) => post<Task>('/storage/cloud-images', data),
   deleteCloudImage: (id: number) => del(`/storage/cloud-images/${id}`),
+};
+
+export const rhelApi = {
+  status: () => request<RhelStatus>('/rhel/credentials'),
+  setCredentials: (data: RhelCredentialsIn) =>
+    request<RhelStatus>('/rhel/credentials', { method: 'PUT', body: JSON.stringify(data) }),
+  deleteCredentials: () => del<RhelStatus>('/rhel/credentials'),
+  check: () => post<RhelCheck>('/rhel/check'),
 };
 
 export const networkApi = {

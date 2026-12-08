@@ -135,6 +135,10 @@ class VMService:
                         fqdn=fqdn,
                         kernel_args=vm_data.guest_kernel_args,
                     )
+                if image.distribution == "rhel":
+                    # standalone VMs, group members and cluster nodes all come through here
+                    from app.services.rhel_service import rhel_service
+                    user_data = rhel_service.inject_registration(user_data)
                 if network_config is None and nics is None and image.distribution in ("debian", "ubuntu"):
                     # DHCP on extra / hot-plugged NICs too; the primary NIC (by MAC) keeps the default route
                     if not vm_data.mac_address:

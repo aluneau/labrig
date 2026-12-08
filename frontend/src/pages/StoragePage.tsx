@@ -15,6 +15,7 @@ import {
   ModalVariant,
   PageSection,
   Progress,
+  Radio,
   ProgressSize,
   Tab,
   Tabs,
@@ -25,8 +26,8 @@ import {
   ToolbarItem,
 } from '@patternfly/react-core';
 import { ActionsColumn, Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
-import { CloudImage, CloudImageDistribution, StoragePool, Volume } from '../types';
-import { storageApi } from '../services/api';
+import { CloudImage, CloudImageDistribution, RhelCredentialsIn, RhelStatus, StoragePool, Volume } from '../types';
+import { rhelApi, storageApi } from '../services/api';
 import { usePolling } from '../hooks/usePolling';
 import { useLiveEvents } from '../hooks/useEvents';
 import { errorText, formatBytes } from '../utils/format';
@@ -147,7 +148,145 @@ const CreateVolumeModal: React.FC<{ pools: StoragePool[]; isOpen: boolean; onClo
   );
 };
 
-const DownloadCloudImageModal: React.FC<{ isOpen: boolean; onClose: () => void; onDone: () => void }> = ({ isOpen, onClose, onDone }) => {
+const RhelAccountModal: React.FC<{ isOpen: boolean; onClose: () => void; onDone: (s: RhelStatus) => void }> = ({ isOpen, onClose, onDone }) => {
+  const [status, setStatus] = useState<RhelStatus | null>(null);
+  const [token, setToken] = useState('');
+  const [method, setMethod] = useState<'activation_key' | 'password' | 'none'>('activation_key');
+  const [orgId, setOrgId] = useState('');
+  const [key, setKey] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setToken(''); setKey(''); setPassword(''); setError(null); setInfo(null);
+    rhelApi.status().then((s) => {
+      setStatus(s);
+      setMethod(s.registration ?? (s.offline_token ? 'none' : 'activation_key'));
+      setOrgId(s.org_id ?? '');
+      setUsername(s.username ?? '');
+    }).catch((err) => setError(errorText(err)));
+  }, [isOpen]);
+
+  const save = async () => {
+    // secrets left empty keep the stored value; switching method clears the other one
+    const data: RhelCredentialsIn = {};
+    if (token) data.offline_token = token;
+    if (method === 'activation_key') {
+      data.org_id = orgId;
+      if (key) data.activation_key = key;
+      data.username = null; data.password = null;
+    } else if (method === 'password') {
+      data.username = username;
+      if (password) data.password = password;
+      data.org_id = null; data.activation_key = null;
+    } else {
+      data.org_id = null; data.activation_key = null; data.username = null; data.password = null;
+    }
+    setBusy(true);
+    try {
+      const s = await rhelApi.setCredentials(data);
+      setStatus(s);
+      onDone(s);
+      onClose();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const check = async () => {
+    setBusy(true); setError(null); setInfo(null);
+    try {
+      const r = await rhelApi.check();
+      setInfo('Token works. Latest KVM guest images: ' + Object.entries(r.latest)
+        .map(([major, v]) => `RHEL ${major}: ${v ?? 'none'}`).join(', '));
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    setBusy(true);
+    try {
+      const s = await rhelApi.deleteCredentials();
+      onDone(s);
+      onClose();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const keyMissing = method === 'activation_key' && (!orgId || (!key && !status?.activation_key));
+  const pwMissing = method === 'password' && (!username || (!password && !status?.password));
+
+  return (
+    <Modal variant={ModalVariant.medium} title="Red Hat account" isOpen={isOpen} onClose={onClose}
+      description="Used to download RHEL KVM guest images and to register RHEL VMs at first boot. Stored on the host (0600), never shown again."
+      actions={[
+        <Button key="ok" onClick={save} isDisabled={busy || keyMissing || pwMissing} isLoading={busy}>Save</Button>,
+        <Button key="check" variant="secondary" onClick={check} isDisabled={busy || !status?.offline_token}>Test token</Button>,
+        <Button key="remove" variant="danger" onClick={remove} isDisabled={busy || !status || (!status.offline_token && !status.registration)}>Remove all</Button>,
+        <Button key="cancel" variant="link" onClick={onClose}>Cancel</Button>,
+      ]}>
+      <Form onSubmit={(e) => { e.preventDefault(); save(); }}>
+        {error && <Alert variant="danger" isInline title={error} />}
+        {info && <Alert variant="success" isInline title={info} />}
+        <FormGroup label="Offline API token" fieldId="rhel-token">
+          <TextInput id="rhel-token" type="password" value={token} onChange={(_e, v) => setToken(v)}
+            placeholder={status?.offline_token ? 'Set (leave empty to keep it)' : 'Paste the offline token'} />
+          <FormHelperText><HelperText><HelperTextItem>
+            Generate it at <a href="https://access.redhat.com/management/api" target="_blank" rel="noreferrer">access.redhat.com/management/api</a>.
+            It expires after 30 days without use.
+          </HelperTextItem></HelperText></FormHelperText>
+        </FormGroup>
+        <FormGroup role="radiogroup" isInline label="Register RHEL VMs with" fieldId="rhel-method">
+          <Radio id="rhel-m-key" name="rhel-method" label="Activation key" isChecked={method === 'activation_key'} onChange={() => setMethod('activation_key')} />
+          <Radio id="rhel-m-pw" name="rhel-method" label="Username / password" isChecked={method === 'password'} onChange={() => setMethod('password')} />
+          <Radio id="rhel-m-none" name="rhel-method" label="Don't register" isChecked={method === 'none'} onChange={() => setMethod('none')} />
+        </FormGroup>
+        {method === 'activation_key' && (
+          <>
+            <FormGroup label="Organization ID" isRequired fieldId="rhel-org">
+              <TextInput id="rhel-org" value={orgId} onChange={(_e, v) => setOrgId(v)} />
+            </FormGroup>
+            <FormGroup label="Activation key" isRequired fieldId="rhel-key">
+              <TextInput id="rhel-key" type="password" value={key} onChange={(_e, v) => setKey(v)}
+                placeholder={status?.activation_key ? 'Set (leave empty to keep it)' : ''} />
+              <FormHelperText><HelperText><HelperTextItem>
+                Both are on <a href="https://console.redhat.com/insights/connector/activation-keys" target="_blank" rel="noreferrer">console.redhat.com, Inventory, Activation Keys</a>.
+              </HelperTextItem></HelperText></FormHelperText>
+            </FormGroup>
+          </>
+        )}
+        {method === 'password' && (
+          <>
+            <FormGroup label="Red Hat username" isRequired fieldId="rhel-user">
+              <TextInput id="rhel-user" value={username} onChange={(_e, v) => setUsername(v)} />
+            </FormGroup>
+            <FormGroup label="Password" isRequired fieldId="rhel-pw">
+              <TextInput id="rhel-pw" type="password" value={password} onChange={(_e, v) => setPassword(v)}
+                placeholder={status?.password ? 'Set (leave empty to keep it)' : ''} />
+              <FormHelperText><HelperText><HelperTextItem variant="warning">
+                The password is written in each RHEL VM's cloud-init seed ISO. An activation key is safer.
+              </HelperTextItem></HelperText></FormHelperText>
+            </FormGroup>
+          </>
+        )}
+      </Form>
+    </Modal>
+  );
+};
+
+const DownloadCloudImageModal: React.FC<{ isOpen: boolean; onClose: () => void; onDone: () => void; onAccount: () => void }> = ({ isOpen, onClose, onDone, onAccount }) => {
   const [distros, setDistros] = useState<CloudImageDistribution[]>([]);
   const [distro, setDistro] = useState('');
   const [version, setVersion] = useState('');
@@ -155,6 +294,11 @@ const DownloadCloudImageModal: React.FC<{ isOpen: boolean; onClose: () => void; 
   const [customUrl, setCustomUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [rhel, setRhel] = useState<RhelStatus | null>(null);
+
+  useEffect(() => {
+    if (isOpen) rhelApi.status().then(setRhel).catch(() => setRhel(null));
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen || distros.length) return;
@@ -166,6 +310,8 @@ const DownloadCloudImageModal: React.FC<{ isOpen: boolean; onClose: () => void; 
   }, [isOpen, distros.length]);
 
   const current = distros.find((d) => d.name === distro);
+  const needsToken = !custom && current?.requires === 'rhel_token' && !rhel?.offline_token;
+  const isRhel = !custom && distro === 'rhel';
 
   const submit = async () => {
     setBusy(true);
@@ -183,7 +329,7 @@ const DownloadCloudImageModal: React.FC<{ isOpen: boolean; onClose: () => void; 
   return (
     <Modal variant={ModalVariant.small} title="Download cloud image" isOpen={isOpen} onClose={onClose}
       actions={[
-        <Button key="ok" onClick={submit} isDisabled={!distro || !version || (custom && !customUrl) || busy} isLoading={busy}>Download</Button>,
+        <Button key="ok" onClick={submit} isDisabled={!distro || !version || (custom && !customUrl) || needsToken || busy} isLoading={busy}>Download</Button>,
         <Button key="cancel" variant="link" onClick={onClose}>Cancel</Button>,
       ]}>
       <Form onSubmit={(e) => { e.preventDefault(); submit(); }}>
@@ -215,10 +361,29 @@ const DownloadCloudImageModal: React.FC<{ isOpen: boolean; onClose: () => void; 
               </FormSelect>
             </FormGroup>
             <FormGroup label="Version" fieldId="ci-version">
-              <FormSelect id="ci-version" value={version} onChange={(_e, v) => setVersion(v)}>
-                {current?.versions.map((v) => <FormSelectOption key={v.version} value={v.version} label={v.version} />)}
+              <FormSelect id="ci-version" value={current?.versions.some((v) => v.version === version) ? version : '_release'}
+                onChange={(_e, v) => setVersion(v === '_release' ? '' : v)}>
+                {current?.versions.map((v) => <FormSelectOption key={v.version} value={v.version}
+                  label={isRhel ? `RHEL ${v.version} (latest release)` : v.version} />)}
+                {isRhel && <FormSelectOption value="_release" label="A specific release…" />}
               </FormSelect>
             </FormGroup>
+            {isRhel && !current?.versions.some((v) => v.version === version) && (
+              <FormGroup label="Release" isRequired fieldId="ci-rhel-release">
+                <TextInput id="ci-rhel-release" value={version} onChange={(_e, v) => setVersion(v.trim())} placeholder="e.g. 9.4" />
+              </FormGroup>
+            )}
+            {isRhel && (needsToken ? (
+              <Alert variant="warning" isInline title="RHEL images need your Red Hat account"
+                actionLinks={<Button variant="link" isInline onClick={onAccount}>Set up Red Hat account</Button>}>
+                The app downloads the KVM guest image with an offline API token.
+              </Alert>
+            ) : (
+              <Alert variant={rhel?.registration ? 'info' : 'warning'} isInline
+                title={rhel?.registration ? 'VMs from this image register with Red Hat at first boot'
+                  : 'No registration method set: RHEL VMs will boot without repositories (dnf fails)'}
+                actionLinks={<Button variant="link" isInline onClick={onAccount}>Red Hat account</Button>} />
+            ))}
           </>
         )}
       </Form>
@@ -274,7 +439,7 @@ export const StoragePage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
-  const [modal, setModal] = useState<'pool' | 'volume' | 'cloud' | 'iso' | null>(null);
+  const [modal, setModal] = useState<'pool' | 'volume' | 'cloud' | 'iso' | 'rhel' | null>(null);
   const [uploading, setUploading] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -334,6 +499,7 @@ export const StoragePage: React.FC = () => {
             <Toolbar>
               <ToolbarContent>
                 <ToolbarItem><Button onClick={() => setModal('cloud')}>Download cloud image</Button></ToolbarItem>
+                <ToolbarItem><Button variant="secondary" onClick={() => setModal('rhel')}>Red Hat account</Button></ToolbarItem>
               </ToolbarContent>
             </Toolbar>
             <Table aria-label="Cloud images" variant="compact">
@@ -474,7 +640,10 @@ export const StoragePage: React.FC = () => {
 
       <CreatePoolModal isOpen={modal === 'pool'} onClose={() => setModal(null)} onDone={reloadAll} />
       <CreateVolumeModal pools={pools.data || []} isOpen={modal === 'volume'} onClose={() => setModal(null)} onDone={reloadAll} />
-      <DownloadCloudImageModal isOpen={modal === 'cloud'} onClose={() => setModal(null)} onDone={reloadAll} />
+      <DownloadCloudImageModal isOpen={modal === 'cloud'} onClose={() => setModal(null)} onDone={reloadAll}
+        onAccount={() => setModal('rhel')} />
+      <RhelAccountModal isOpen={modal === 'rhel'} onClose={() => setModal(null)}
+        onDone={(s) => setNotice(s.offline_token || s.registration ? 'Red Hat account saved' : 'Red Hat account removed')} />
       <DownloadIsoModal isOpen={modal === 'iso'} onClose={() => setModal(null)} onDone={() => setNotice('Download started: see the Tasks page')} />
 
       <ConfirmModal
