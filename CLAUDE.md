@@ -415,7 +415,8 @@ e2e/                  Playwright browser tests against the real app (see below)
   (`/opt/vm-manager/releases/<ver>` + `current` symlink, data `/var/lib/vm-manager`, config `/etc/vm-manager/vm-manager.env`
   read by Settings before `backend/.env`). `scripts/vm-manager-update` (root, stdlib) install/update/rollback: GitHub
   release tarball + `.sha256` -> unpack -> `setup.sh --release --no-restart` -> switch -> restart -> `/health` version
-  check -> rollback. `APP_VERSION` = tarball `VERSION` file, else pyproject + `-dev`. Helper `self-update` (v5) only runs
+  check -> rollback; update/rollback refuse first when a unit drop-in runs the service from anywhere else than
+  `/opt/vm-manager/current`. `APP_VERSION` = tarball `VERSION` file, else pyproject + `-dev`. Helper `self-update` (v5) only runs
   the channel's latest release. `.github/workflows`: ci.yml (checks), release.yml (tag vX.Y.Z = stable, main = `nightly`).
 
 ## Portability rules (learned from installing on Arch, Alma 9/10, Debian 13)

@@ -9,7 +9,8 @@
       backend/data and backend/.env of an existing git checkout DIR (DB, OpenShift files, settings).
   vm-manager-update update [--channel C] [--version X] [--force]
       Install the latest release of the channel (or X) next to the running one, run its setup.sh, refuse while
-      background tasks run (--force: go on, they are marked interrupted), switch `current`, restart the service,
+      background tasks run (--force: go on, they are marked interrupted) or the unit is overridden (a drop-in
+      running something else than /opt/vm-manager/current), switch `current`, restart the service,
       check /health reports the new version, else switch back. Keeps the 3 newest releases.
   vm-manager-update rollback       back to the previous release
   vm-manager-update status | list | check [--channel C]
@@ -235,19 +236,47 @@ def run_setup(release, c, extra=()):
         raise Fail(f"setup.sh failed (exit {p.returncode}), see {LOG}")
 
 
+def unit_override(c):
+    """Why the service unit doesn't run /opt/vm-manager/current (None: it does, or nobody can tell)"""
+    try:
+        p = subprocess.run(["systemctl", "show", c["SERVICE"], "-p", "ExecStart", "-p", "DropInPaths"],
+                           capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    execstart = dropins = ""
+    for line in p.stdout.splitlines():  # property order varies: parse by prefix, not position
+        if line.startswith("ExecStart="):
+            execstart = line[len("ExecStart="):]
+        elif line.startswith("DropInPaths="):
+            dropins = line[len("DropInPaths="):]
+    if not execstart or CURRENT in execstart:
+        return None
+    dropins = " ".join(d for d in dropins.split() if d.startswith(("/etc/", "/run/")))  # not the distro's
+    m = re.search(r'cd "([^"]+)"', execstart)
+    runs = m.group(1) if m else execstart[:100]
+    where = f"drop-in {dropins}" if dropins else "its unit file"
+    return (f"{c['SERVICE']} runs {runs} ({where}), not {CURRENT}: updates switch {CURRENT} and would never "
+            f"reach that service; remove the override and 'systemctl daemon-reload', or update what it runs")
+
+
 def healthy(c, version, timeout=120):
+    """None once /health reports `version`; else the last thing it saw (wrong version, no answer)"""
     host = c["HOST"] if c["HOST"] not in ("0.0.0.0", "::", "") else "127.0.0.1"
     url = f"http://{host}:{c['PORT']}/health"
     end = time.time() + timeout
+    saw = "no answer from /health"
     while time.time() < end:
         try:
             data = json.load(urllib.request.urlopen(url, timeout=3))
             if data.get("version") == version:
-                return True
-        except (OSError, ValueError):
-            pass
+                return None
+            saw = f"/health reports {data.get('version')!r}, expected {version!r}"
+        except (OSError, ValueError) as e:
+            saw = f"no answer from /health ({e})"
         time.sleep(2)
-    return False
+    return saw
 
 
 def restart(c):
@@ -275,16 +304,18 @@ def activate(c, version, rollback_to):
     switch(CURRENT, version)
     log(f"current -> {version}, restarting {c['SERVICE']}")
     restart(c)
-    if healthy(c, version):
+    problem = healthy(c, version)
+    if problem is None:
         log(f"{version} is up")
         return
     if not rollback_to:
-        raise Fail(f"{version} did not come up (journalctl -u {c['SERVICE']})")
-    log(f"{version} did not come up: rolling back to {rollback_to}")
+        raise Fail(f"{version} did not come up ({problem}): journalctl -u {c['SERVICE']}")
+    log(f"{version} did not come up ({problem}); rolling back to {rollback_to}")
     switch(CURRENT, rollback_to)
     restart(c)
-    raise Fail(f"update to {version} failed, back on {rollback_to}"
-               + ("" if healthy(c, rollback_to) else f" (which isn't healthy either: journalctl -u {c['SERVICE']})"))
+    back = healthy(c, rollback_to)
+    raise Fail(f"update to {version} failed ({problem}), back on {rollback_to}"
+               + ("" if back is None else f" (which isn't healthy either: {back}: journalctl -u {c['SERVICE']})"))
 
 
 def cmd_install(a):
@@ -313,6 +344,9 @@ def cmd_update(a):
     c = conf()
     if not current_version():
         raise Fail("not a release install (no /opt/vm-manager/current): use install, or git pull in a checkout")
+    override = unit_override(c)
+    if override:
+        raise Fail(override)
     channel = a.channel or c["CHANNEL"]
     rel = resolve(c["REPO"], channel, a.version)
     if a.expect and rel["version"] != a.expect:
@@ -337,6 +371,9 @@ def cmd_rollback(a):
     cur = current_version()
     if not prev or not os.path.isdir(os.path.join(RELEASES, prev)) or prev == cur:
         raise Fail("no previous release to roll back to")
+    override = unit_override(c)
+    if override:
+        raise Fail(override)
     log(f"rollback {cur} -> {prev}")
     run_setup(os.path.join(RELEASES, prev), c, ["--no-restart"])
     activate(c, prev, cur)

@@ -43,9 +43,12 @@ vm-manager-update status | list
 
 An update: resolves the release with the GitHub API -> downloads the tarball and checks its `.sha256` -> unpacks
 it next to the others -> runs its `setup.sh --release --no-restart` (new packages, helper, unit, venv) -> refuses
-while background tasks run (`--force` to go on: they are marked interrupted, an OpenShift install resumes) ->
+while background tasks run (`--force` to go on: they are marked interrupted, an OpenShift install resumes) and
+when a unit drop-in makes the service run something else than `/opt/vm-manager/current` (a dev checkout: updates
+switch `current`, they would never reach that service — and its `/health` version would never match) ->
 switches `current` -> restarts the service -> waits until `/health` reports the new version (2 min), **otherwise
-switches back** and restarts the previous one. The 3 newest releases are kept. Log: `/var/log/vm-manager-update.log`.
+switches back** and restarts the previous one, saying what `/health` reported. The 3 newest releases are kept.
+Log: `/var/log/vm-manager-update.log`.
 
 The **Host page** shows the running version, the latest release of the channel (checked at most every 6 h) with its
 release notes, and the command. On a release install, admins get **Update now**: the app asks the privileged
