@@ -52,9 +52,9 @@ resource "vmmanager_cloud_image" "debian" {
   keep_on_destroy = true
 }
 
-resource "vmmanager_cloud_image" "alma" {
-  distribution    = "almalinux"
-  version         = "9"
+resource "vmmanager_cloud_image" "centos" {
+  distribution    = "centos"
+  version         = "9-stream"
   keep_on_destroy = true
 }
 
@@ -62,7 +62,7 @@ resource "vmmanager_cloud_image" "alma" {
 resource "vmmanager_group" "hub" {
   name         = "${var.name}-hub"
   cidr         = "10.42.70.0/24"
-  router_image = "almalinux-9"
+  router_image = "centos-9-stream"
   member {
     name      = "spoke-1"
     source    = "empty"
@@ -71,7 +71,7 @@ resource "vmmanager_group" "hub" {
     vcpu      = 8
     disk_size = 120
   }
-  depends_on = [vmmanager_cloud_image.alma]
+  depends_on = [vmmanager_cloud_image.centos]
 }
 
 resource "vmmanager_cluster" "hub" {
@@ -83,7 +83,7 @@ resource "vmmanager_cluster" "hub" {
     storage  = "lvms"
     acm      = true # ACM operator + MultiClusterHub; enabling it later on an installed cluster works in place
   }
-  depends_on = [vmmanager_openshift_pull_secret.this, vmmanager_cloud_image.alma]
+  depends_on = [vmmanager_openshift_pull_secret.this, vmmanager_cloud_image.centos]
 }
 
 # The managed cluster lives in its own lab group (one OpenShift cluster per group, and none with kubeadm)
@@ -95,7 +95,7 @@ resource "vmmanager_cluster" "kadm" {
   ctlplane_memory = 4096
   worker_memory   = 4096
   cloud_image_id  = vmmanager_cloud_image.debian.id
-  depends_on      = [vmmanager_cloud_image.alma]
+  depends_on      = [vmmanager_cloud_image.centos]
 }
 
 # Waits until the ManagedCluster is Joined and Available; destroy detaches it (the hub removes the klusterlet)

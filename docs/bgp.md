@@ -92,7 +92,7 @@ Forwarding Detection) is a tiny UDP hello (port 3784) both sides send every few 
   `GET /groups/{id}/bgp` (`bfd_peers`, `sessions[].bfd_status`), the Topology tooltips; on the router
   `vtysh -c 'show bfd peers'`.
 
-Measured on this lab (router = AlmaLinux 9 FRR 8.5.3, members Debian 13 FRR 10.3, MetalLB v0.16.1 speakers; time between
+Measured on this lab (router = AlmaLinux 9 FRR 8.5.3, before routers moved to CentOS Stream 9: same FRR, members Debian 13 FRR 10.3, MetalLB v0.16.1 speakers; time between
 the node's last answer to a 50 ms ping from the router and the router dropping it as next hop, `e2e/bgp-bfd.js` and
 `e2e/kubeadm-metallb.js`):
 

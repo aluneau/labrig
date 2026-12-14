@@ -390,7 +390,7 @@ export const CreateClusterModal: React.FC<Props> = ({ isOpen, onClose, onCreated
                     : isOpenShift && !autoGroup ? 'The nodes, DNS records (api, api-int, *.apps) and load balancers are added '
                       + 'to this group. One OpenShift cluster per group.'
                     : autoGroup
-                    ? 'An AlmaLinux router VM (512 MiB) is created first (its first boot installs packages: about a minute).'
+                    ? 'A CentOS Stream 9 router VM (512 MiB) is created first (its first boot installs packages: about a minute).'
                     : 'The nodes, their DNS records and the API load balancer are added to this group; '
                       + 'deleting the cluster removes only them.'}
                 </HelperTextItem></HelperText></FormHelperText>

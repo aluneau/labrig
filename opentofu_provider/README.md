@@ -117,7 +117,7 @@ A lab group: isolated network `vmm-g-<name>`, router VM `<name>-rtr` (DHCP, DNS,
 |---|---|---|
 | `name`, `cidr` | required, replace | router = first address of `cidr` |
 | `uplink` | `default`, replace | libvirt network for the router's internet access |
-| `router_image`, `router_memory` | first ready EL image, 512, replace | e.g. `almalinux-9`; 512 MiB is enough (1 GiB swap file for the first-boot dnf run) |
+| `router_image`, `router_memory` | `centos-9-stream` (must be downloaded), 512, replace | CentOS Stream 9 by default; another ready EL image only when named (e.g. `almalinux-9`); 512 MiB is enough (1 GiB swap file for the first-boot dnf run) |
 | `cloud_init` | optional, replace | `{username, password, ssh_keys, keyboard}` for router and members |
 | `domain` | `<name>.lab`, in place | |
 | `dns_forwarders` | uplink's DNS, in place | |

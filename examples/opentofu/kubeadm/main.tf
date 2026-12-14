@@ -62,9 +62,9 @@ resource "vmmanager_cloud_image" "debian" {
   keep_on_destroy = true # shared download cache
 }
 
-resource "vmmanager_cloud_image" "alma" {
-  distribution    = "almalinux"
-  version         = "9"
+resource "vmmanager_cloud_image" "centos" {
+  distribution    = "centos"
+  version         = "9-stream"
   keep_on_destroy = true
 }
 
@@ -73,12 +73,12 @@ resource "vmmanager_group" "lab" {
   count        = var.use_existing_group ? 1 : 0
   name         = "${var.name}-lab"
   cidr         = "10.42.60.0/24"
-  router_image = "almalinux-9"
+  router_image = "centos-9-stream"
   member {
     name  = "client"
     image = "debian-13"
   }
-  depends_on = [vmmanager_cloud_image.debian, vmmanager_cloud_image.alma]
+  depends_on = [vmmanager_cloud_image.debian, vmmanager_cloud_image.centos]
 }
 
 resource "vmmanager_cluster" "k8s" {
@@ -94,7 +94,7 @@ resource "vmmanager_cluster" "k8s" {
     metallb_mode = var.metallb_mode == "" ? "l2" : var.metallb_mode
     metallb_bfd  = var.metallb_mode == "bgp"
   }
-  depends_on = [vmmanager_cloud_image.alma] # the group router is AlmaLinux
+  depends_on = [vmmanager_cloud_image.centos] # the group router is CentOS Stream 9
 }
 
 output "api_endpoint" {

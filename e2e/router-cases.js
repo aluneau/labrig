@@ -7,7 +7,7 @@
 //  3. MTU (Network & DNS): narrow hop 1400 on the router + PMTUD black hole -> DF ping 1372 OK, 1373 silently lost,
 //     a big download hangs; MSS clamping -> download works; black hole off -> "message too long" (PMTUD works);
 //     network MTU 1400 -> member interface 1400 after a DHCP reconfigure; topology badges
-// Creates and deletes the group GROUP (default e2e-rc-ui, VMs e2e-rc-ui-*). Needs a ready Debian 13 and an EL
+// Creates and deletes the group GROUP (default e2e-rc-ui, VMs e2e-rc-ui-*). Needs a ready Debian 13 and the CentOS Stream 9
 // cloud image, and internet access from the host. Budget: router 512 MiB + 768 + 512 + 512 MiB.
 const { chromium } = require('./auth'); // playwright-core + login when the backend has authentication on
 const { execFileSync } = require('child_process');

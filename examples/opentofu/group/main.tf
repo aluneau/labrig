@@ -1,5 +1,5 @@
-# A lab group: isolated network + EL router (DHCP, DNS, NAT) + Debian members with fixed
-# addresses and DNS names. Needs ready cloud images (an EL one for the router, Debian 13 for
+# A lab group: isolated network + CentOS Stream 9 router (DHCP, DNS, NAT) + Debian members with fixed
+# addresses and DNS names. Needs ready cloud images (CentOS Stream 9 for the router, Debian 13 for
 # the members): download them on the Storage page or with vmmanager_cloud_image.
 #
 #   cd opentofu_provider && make install     # once
@@ -29,7 +29,7 @@ resource "vmmanager_group" "lab" {
   name         = var.name
   cidr         = var.cidr
   domain       = "${var.name}.lab"
-  router_image = "almalinux-9"
+  router_image = "centos-9-stream"
   wireguard    = length(var.wireguard_devices) > 0
 
   cloud_init = {

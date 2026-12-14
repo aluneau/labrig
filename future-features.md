@@ -185,7 +185,7 @@ guest's own grey-on-black text console (not changed: it would alter reproduced c
 
 ## 2. Lab groups
 
-> **Status: v1 done** (2026-10). Isolated network + EL router (dnsmasq + nftables, AlmaLinux 9/10) +
+> **Status: v1 done** (2026-10). Isolated network + EL router (dnsmasq + nftables; CentOS Stream 9 by default since 2026-12, AlmaLinux before) +
 > members with fixed MACs/static leases/DNS names + DNS records (A, CNAME, wildcard), live updates through
 > the guest agent, start/stop ordering, delete (keep or delete disks), DB rebuild from libvirt metadata,
 > Groups UI (topology, members, network & DNS, router config, export), `vmmanager_group`, `e2e/groups.js`.

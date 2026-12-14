@@ -166,7 +166,8 @@ e2e/                  Playwright browser tests against the real app (see below)
   DHCP reservations use `net.update` (live, no restart).
 - **Lab groups**: the `GroupSpec` (schemas/group.py) is the source of truth; `normalize()` assigns router
   IP/MACs, DHCP range, member IPs/MACs and stores them in the spec. Network `vmm-g-<name>` is isolated with
-  no `<ip>` (no libvirt dnsmasq); router `<name>-rtr` (eth0 uplink, eth1 LAN, matched by MAC in the seed's
+  no `<ip>` (no libvirt dnsmasq); router `<name>-rtr` (CentOS Stream 9 = `router_service.ROUTER_IMAGE` unless
+  `router.image` names another EL image, no fallback; eth0 uplink, eth1 LAN, matched by MAC in the seed's
   network-config), members `<name>-<member>` (hostname = member name). libvirt objects carry
   `<metadata><vmm:group name role member/>`; the router's also holds the full spec, so `sync_groups()`
   rebuilds the DB. Deletes only touch objects whose metadata names the group. Spec changes are pushed with

@@ -75,7 +75,7 @@ def record_fqdn(name: str, domain: str) -> str:
 
 
 class ELRouterBackend(RouterBackend):
-    """Enterprise Linux cloud image (AlmaLinux / Rocky / CentOS Stream / RHEL):
+    """Enterprise Linux cloud image (CentOS Stream 9 by default; any EL 9/10 image named in the spec works):
     dnsmasq (DHCP + DNS), nftables (NAT), NetworkManager (via cloud-init network-config)."""
 
     flavour = "el"
@@ -539,5 +539,7 @@ def get_backend(flavour: str) -> RouterBackend:
         raise ValueError(f"Unknown router flavour '{flavour}' (known: {', '.join(BACKENDS)})")
 
 
-# Router images, in order of preference, when the spec doesn't name one
-EL_IMAGES: List[str] = ["almalinux-9", "almalinux-10", "rocky-9", "centos-9-stream", "centos-10-stream"]
+# Router image when the spec doesn't name one. No fallback to another EL image: a router built from
+# something else must be asked for (spec.router.image). Routers created before keep their image.
+ROUTER_IMAGE = "centos-9-stream"
+ROUTER_IMAGE_LABEL = "CentOS Stream 9"

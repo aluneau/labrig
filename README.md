@@ -34,7 +34,7 @@ A web UI and REST API to manage KVM virtual machines through libvirt.
   mkdir -p $HOME/.kube && curl -fsS --create-file-mode 600 http://127.0.0.1:8000/api/v1/clusters/<id>/kubeconfig \
     -o $HOME/.kube/<name>.yaml && export KUBECONFIG=$HOME/.kube/<name>.yaml && kubectl get nodes
   ```
-- **Lab groups**: an isolated network + a router VM (EL cloud image with dnsmasq + nftables: DHCP,
+- **Lab groups**: an isolated network + a router VM (CentOS Stream 9 cloud image with dnsmasq + nftables: DHCP,
   DNS zone, NAT to an uplink) + member VMs with fixed MACs, static leases and `<member>.<domain>` names,
   plus custom DNS records (wildcards too) and TCP load balancers (haproxy on the router, reachable from the
   host on the router's reserved uplink address). Members and records are added/removed live (the router config

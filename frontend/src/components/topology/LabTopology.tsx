@@ -411,7 +411,7 @@ function tipFor(key: string, t: GroupTopology): Tip | null {
   if (key === 'router') {
     return {
       title: `Router ${r.name} (${r.state})`,
-      text: `The lab's gateway, a small AlmaLinux VM with two network cards: eth0 on "${r.uplink_network}" (${r.uplink_ip || 'DHCP'}) towards the internet, eth1 on the lab network (${r.lan_ip}${r.lan_ip6 ? `, ${r.lan_ip6}` : ''}). Every lab machine sends traffic for other networks to ${r.lan_ip}. Hover its badges to see what else it does.`,
+      text: `The lab's gateway, a small CentOS Stream VM with two network cards: eth0 on "${r.uplink_network}" (${r.uplink_ip || 'DHCP'}) towards the internet, eth1 on the lab network (${r.lan_ip}${r.lan_ip6 ? `, ${r.lan_ip6}` : ''}). Every lab machine sends traffic for other networks to ${r.lan_ip}. Hover its badges to see what else it does.`,
     };
   }
   if (key === 'bus') {

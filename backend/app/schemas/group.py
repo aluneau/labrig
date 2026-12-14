@@ -560,8 +560,8 @@ class NetworkSpec(BaseModel):
 
 class RouterSpec(BaseModel):
     flavour: Literal["el", "vyos"] = "el"
-    # Cloud image: "almalinux-9" (distribution-version) or a cloudimg-*.qcow2 volume name.
-    # Default: the first ready EL image (AlmaLinux 9/10, Rocky 9, CentOS Stream).
+    # Cloud image: "centos-9-stream" (distribution-version) or a cloudimg-*.qcow2 volume name.
+    # Default: centos-9-stream (CentOS Stream 9), which must be downloaded; any other EL 9/10 image when named.
     image: Optional[str] = None
     memory: int = Field(ROUTER_MEMORY_DEFAULT, ge=256)  # MiB
     vcpu: int = Field(1, ge=1, le=64)

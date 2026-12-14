@@ -353,10 +353,10 @@ func (r *groupResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				Description: "libvirt network the router uses for internet access (NAT)."},
 			"router_image": schema.StringAttribute{Optional: true, Computed: true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace(), stringplanmodifier.UseStateForUnknown()},
-				Description:   "EL cloud image of the router, e.g. almalinux-9 (default: first ready EL image)."},
+				Description:   "EL cloud image of the router (default: centos-9-stream, which must be downloaded; another EL image only when named)."},
 			"router_memory": schema.Int64Attribute{Optional: true, Computed: true, Default: int64default.StaticInt64(512),
 				PlanModifiers: []planmodifier.Int64{int64planmodifier.RequiresReplace()},
-				Description:   "MiB (512 holds on AlmaLinux 9/10: cloud-init adds a 1 GiB swap file for the first-boot dnf run)."},
+				Description:   "MiB (512 holds on CentOS Stream 9: cloud-init adds a 1 GiB swap file for the first-boot dnf run)."},
 			"dns_forwarders": schema.ListAttribute{Optional: true, ElementType: types.StringType,
 				Description: "Upstream DNS servers of the router (default: the uplink's)."},
 			"cloud_init": schema.SingleNestedAttribute{
