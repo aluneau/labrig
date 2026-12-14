@@ -9,11 +9,11 @@ import logging
 import re
 import time
 import urllib.request
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.services.metallb import (DEMO_IMAGE, DEMO_NAME, DEMO_NAMESPACE, NAMESPACE as METALLB_NAMESPACE,  # noqa: F401
                                   MetalLBClient, in_pool, metallb_pool)
-from app.services.openshift_service import openshift_service
+from app.services.openshift_service import minor_of, openshift_service
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,10 @@ class AddonRunner(MetalLBClient):
         self.sources = sources or {}
 
     # ------------------------------------------------------------- helpers
+
+    def minor(self) -> Tuple[int, int]:
+        """(4, 14) for 4.14.80; unknown -> newest behaviour"""
+        return minor_of(self.version) or (99, 0)
 
     def oc(self, args: List[str], timeout: float = 60, stdin: Optional[str] = None) -> Dict[str, Any]:
         return openshift_service.oc(self.cluster, self.version, args, timeout, stdin)
@@ -230,7 +234,9 @@ class AddonRunner(MetalLBClient):
         else:
             # VM node: the extra virtio disk vm_service attached, by its stable by-id path.
             self.log("Creating the LVMCluster (extra disk of every node)")
-            device_class["deviceSelector"] = {"paths": [STORAGE_DEVICE], "forceWipeDevicesAndDestroyAllData": True}
+            device_class["deviceSelector"] = {"paths": [STORAGE_DEVICE]}
+            if self.minor() >= (4, 15):  # LVMS 4.14's CRD has no such field (strict validation refuses it)
+                device_class["deviceSelector"]["forceWipeDevicesAndDestroyAllData"] = True
         self.apply_retry([{
             "apiVersion": "lvm.topolvm.io/v1alpha1", "kind": "LVMCluster",
             "metadata": {"name": "lvmcluster", "namespace": ns},
@@ -268,8 +274,9 @@ class AddonRunner(MetalLBClient):
                                          "storageClassName": "localblock",
                                          "resources": {"requests": {"storage": "1"}}}},
         }
-        spec: Dict[str, Any] = {"resourceProfile": "lean", "monDataDirHostPath": "/var/lib/rook",
-                                "storageDeviceSets": [device_set]}
+        spec: Dict[str, Any] = {"monDataDirHostPath": "/var/lib/rook", "storageDeviceSets": [device_set]}
+        if self.minor() >= (4, 15):  # resource profiles came with ODF 4.15 (4.14: explicit resources only)
+            spec["resourceProfile"] = "lean"
         if profile == "lab":
             # Lab footprint: block (RBD) + file (CephFS) only, small Ceph daemons
             device_set["resources"] = self._odf_resources("2Gi", "3Gi", "500m")

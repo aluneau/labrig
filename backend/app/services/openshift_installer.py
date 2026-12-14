@@ -47,7 +47,7 @@ from app.services.openshift_addons import DEMO_IMAGE, STORAGE_SERIAL, AddonRunne
 from app.services import registry_service
 from app.services.openshift_service import (CATALOG_INDEXES, POD_CIDR, POD_CIDR6, RESERVED_CIDRS, SERVICE_CIDR,
                                             SERVICE_CIDR6, is_okd, managed_by, managed_operator_error,
-                                            okd_unsupported, openshift_service)
+                                            okd_unsupported, openshift_service, version_unsupported)
 from app.services.task_service import task_service
 from app.services.vm_service import vm_service
 
@@ -193,6 +193,15 @@ class OpenShiftInstaller:
                 raise ValueError(okd_unsupported(kind))
 
     @staticmethod
+    def check_version(opts: OpenShiftOptions, version: str) -> None:
+        """Options that need a newer release than the one picked (openshift_service.VERSION_LIMITS)"""
+        for kind, wanted in (("disconnected", opts.disconnected),
+                             ("odf_lean", opts.storage == "odf" and opts.odf_profile == "lean")):
+            refused = version_unsupported(kind, version) if wanted else None
+            if refused:
+                raise ValueError(refused)
+
+    @staticmethod
     def check_platform(opts: OpenShiftOptions, cidr: Optional[str] = None) -> None:
         if opts.platform != "baremetal":
             return
@@ -228,6 +237,7 @@ class OpenShiftInstaller:
 
         sizes = self._sizes(data, opts, counts)
         version = openshift_service.resolve_version(opts.channel, opts.version, opts.distribution)
+        self.check_version(opts, version)
         names = self.svc._node_names(data.name, counts["masters"], counts["workers"])
 
         def check(gspec) -> None:

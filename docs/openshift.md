@@ -14,6 +14,24 @@ ODF adds to each storage node 2 vCPU and 6 GiB with `odf_profile: lab` (default)
 `odf_profile: lean` (Red Hat sizing). A compact cluster with ODF lab = 3 × (8 vCPU, 26 GiB). The app refuses a
 cluster whose RAM doesn't fit next to the running VMs (no overcommit: an OOM-killed master corrupts etcd).
 
+## Versions
+
+OpenShift **4.14 and later** (`stable-<minor>` channels from mirror.openshift.com, newest first; `candidate-<minor>`
+for a minor not yet in stable). OKD starts at 4.16. Older minors are offered for customer cases; what needs a newer
+release is refused in plain words, in the create dialog before submit and by the API
+(`openshift_service.VERSION_LIMITS`):
+
+| Option | Needs | Why |
+|---|---|---|
+| `disconnected` | 4.16+ | the mirror flow (oc-mirror v2 resources, filtered catalogs) is only tested from 4.16 |
+| `odf_profile: lean` | 4.15+ | ODF 4.14 has no resource profiles (the `lab` profile works: explicit resources) |
+| add workers (day 2) | 4.17+ | `oc adm node-image create` |
+
+Per-release differences the app handles itself: LVMS 4.14's LVMCluster has no `forceWipeDevicesAndDestroyAllData`
+(the storage disk is new and empty anyway), ODF 4.14 gets no `resourceProfile`. Operators install from the default
+channel of the cluster's own catalog (`redhat-operator-index:v<minor>`), so ACM / GitOps / MetalLB / SR-IOV get the
+versions Red Hat ships for that minor. Upgrades: `stable-4.14`, `eus-4.14`, ... like any minor.
+
 ## Before the first cluster
 
 1. **Pull secret** (console.redhat.com/openshift/install/pull-secret): in the *Create cluster* dialog
