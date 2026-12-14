@@ -13,7 +13,7 @@
 //
 // Env: BASE_URL, CHROME_PATH, GROUP (default e2e-bgp), CIDR (10.42.73.0/24), CLIENT_VM (e2e-bgp-client),
 // ENDPOINT (host address as the client reaches it, default 192.168.122.1 = the default network's gateway),
-// REUSE=1 (group already exists and runs), KEEP=1. Budget: router 512 MiB + 3 x 1 GiB.
+// REUSE=1 (group already exists and runs), KEEP=1, WG_DIRECT=1 (client -> router uplink, no host relay). Budget: router 512 MiB + 3 x 1 GiB.
 const { chromium } = require('./auth'); // playwright-core + login when the backend has authentication on
 const { execFileSync } = require('child_process');
 
@@ -192,7 +192,12 @@ async function shoot(browser, groupId, name, { width, height, dark, mobile, flow
     const allowed = /AllowedIPs = (.*)/.exec(created.config)[1];
     log('client AllowedIPs:', allowed);
     if (!allowed.includes(range)) throw new Error(`the announce range ${range} is not in the client's AllowedIPs`);
-    const conf = created.config.replace(/^DNS = .*$/m, '');  // no resolvconf on the client: DNS is checked with dig
+    let conf = created.config.replace(/^DNS = .*$/m, '');  // no resolvconf on the client: DNS is checked with dig
+    if (process.env.WG_DIRECT) {  // sandbox backend (relay not on the host's public address): straight to the router uplink
+      const rtr = (await api(`/groups/${groupId}`)).spec.router;
+      conf = conf.replace(/^Endpoint = .*$/m, `Endpoint = ${rtr.uplink_ip}:${rtr.wireguard.listen_port}`);
+      conf = conf.replace(`, ${rtr.uplink_ip}/32`, '');  // the endpoint itself must stay outside the tunnel
+    }
     await must(CLIENT, 'export DEBIAN_FRONTEND=noninteractive; command -v wg-quick >/dev/null && command -v dig >/dev/null'
       + ' || { apt-get update -qq && apt-get install -y -qq wireguard-tools dnsutils >/dev/null; }', 900);
     await must(CLIENT, `wg-quick down wg-e2e 2>/dev/null; umask 077; cat > /etc/wireguard/wg-e2e.conf <<'EOF'\n${conf}EOF\nwg-quick up wg-e2e`);
