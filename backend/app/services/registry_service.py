@@ -399,7 +399,8 @@ def ensure_ready(db: Session, group: Group, task: Optional[Task] = None,
         group_service._agent_put(rtr, rr.ENV_FILE, rr.env_file(spec).encode())
         _push_credentials(rtr, group.name)
         st = _router_status(rtr)
-        if st.get("healthy") != "1":
+        set_up = st.get("healthy") != "1"
+        if set_up:
             if st.get("setup_active") not in ("active", "activating"):
                 result = _exec(rtr, f"systemctl reset-failed {rr.SETUP_UNIT} 2>/dev/null; "
                                     f"systemd-run --unit={rr.SETUP_UNIT} --collect /bin/bash {rr.SCRIPT} setup")
@@ -432,6 +433,11 @@ def ensure_ready(db: Session, group: Group, task: Optional[Task] = None,
                                        f"(phase {phase}); see {rr.SETUP_LOG} on the router")
                 time.sleep(POLL)
         _sync_ca(db, group, st.get("ca"))
+        if set_up and rr.ipv6_front(spec):
+            # haproxy's IPv6 front needs the uplink address (pinned after the first push) and Quay's
+            # cert (made by the setup): render the router config again now that both exist
+            db.refresh(group)
+            group_service.push_router_config(db, group)
         progress(1.0, "Registry ready")
     return status(db, group)
 
