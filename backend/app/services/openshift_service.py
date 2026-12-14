@@ -38,7 +38,17 @@ logger = logging.getLogger(__name__)
 
 MIRROR = "https://mirror.openshift.com/pub/openshift-v4/x86_64/clients"
 GRAPH = "https://api.openshift.com/api/upgrades_info/v1/graph"
-MIN_MINOR = (4, 16)          # oldest minor offered (agent-based installer + current operators)
+MIN_MINOR = (4, 14)          # oldest OpenShift minor offered (agent-based installer; customers still run 4.14)
+OKD_MIN_MINOR = (4, 16)      # oldest OKD minor offered (OKDerators catalog, SCOS releases)
+# Features that need a newer release than MIN_MINOR: kind -> (oldest minor, plain-words reason). Checked at create
+# (openshift_installer.check_version) and mirrored in the UI (OpenShiftFields.VERSION_LIMITS).
+VERSION_LIMITS: Dict[str, Tuple[Tuple[int, int], str]] = {
+    "disconnected": ((4, 16), "Disconnected installs need OpenShift 4.16 or later (the mirror flow uses oc-mirror v2 "
+                              "resources and catalogs only tested from 4.16): pick a newer channel, or install "
+                              "connected"),
+    "odf_lean": ((4, 15), "The ODF \"lean\" resource profile needs OpenShift 4.15 or later (ODF 4.14 has no "
+                          "resource profiles): use the lab profile"),
+}
 # OKD (CentOS Stream CoreOS): versions from the OKD release controller (accepted tags of the <major>-scos-stable
 # streams, the same list as the GitHub releases), binaries from the okd-project/okd GitHub releases (fallback:
 # `oc adm release extract --command` from the release image)
@@ -56,6 +66,21 @@ OKD_UNSUPPORTED = {
     "gitops": "the GitOps add-on is for ACM hubs, which OKD can't be",
     "disconnected": "disconnected installs mirror Red Hat's operator catalogs: OpenShift (ocp) only for now",
 }
+
+
+def minor_of(version: Optional[str]) -> Optional[Tuple[int, int]]:
+    """'4.14.80' / '4.22.0-okd-scos.10' / 'stable-4.14' -> (4, 14); None when it doesn't parse"""
+    m = re.search(r"(\d+)\.(\d+)", str(version or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def version_unsupported(kind: str, version: Optional[str]) -> Optional[str]:
+    """Plain-words refusal when `kind` (VERSION_LIMITS key) needs a newer release than `version`"""
+    limit = VERSION_LIMITS.get(kind)
+    minor = minor_of(version)
+    if limit and minor and minor < limit[0]:
+        return f"Not on OpenShift {minor[0]}.{minor[1]}: {limit[1]}"
+    return None
 
 
 def is_okd(version: Optional[str]) -> bool:
@@ -361,7 +386,7 @@ class OpenShiftService:
             by_minor: Dict[Tuple[int, int], List[str]] = {}
             for t in self._okd_tags():
                 major, minor = (int(x) for x in t["version"].split(".")[:2])
-                if (major, minor) >= MIN_MINOR:
+                if (major, minor) >= OKD_MIN_MINOR:
                     by_minor.setdefault((major, minor), []).append(t["version"])
             return [{"name": f"stable-{ma}.{mi}", "minor": f"{ma}.{mi}",
                      "latest": max(by_minor[(ma, mi)], key=_version_key)} for ma, mi in sorted(by_minor, reverse=True)]

@@ -119,6 +119,13 @@ export const storageNodes = (d: OsDraft) => {
 
 const PACKAGE_RE = /^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$/;
 
+/** '4.14.80' / 'stable-4.14' -> [4, 14] */
+const minorOf = (v: string): [number, number] | null => {
+  const m = /(\d+)\.(\d+)/.exec(v || '');
+  return m ? [Number(m[1]), Number(m[2])] : null;
+};
+const olderThan = (a: [number, number], b: [number, number]) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+
 export const osDraftErrors = (d: OsDraft): string[] => {
   const errors: string[] = [];
   const { workers } = nodeCounts(d);
@@ -127,6 +134,16 @@ export const osDraftErrors = (d: OsDraft): string[] => {
   if (d.distribution === 'okd') {
     if (d.storage === 'odf') errors.push('ODF is not available on OKD: use LVMS.');
     if (d.sriov.enabled || d.acm || d.disconnected) errors.push('SR-IOV, ACM and disconnected installs are OpenShift (OCP) only.');
+  }
+  // Options that need a newer release (backend openshift_service.VERSION_LIMITS)
+  const minor = minorOf(d.version || d.channel);
+  if (minor && d.distribution !== 'okd') {
+    if (d.disconnected && olderThan(minor, [4, 16])) {
+      errors.push(`Disconnected installs need OpenShift 4.16 or later (this is ${minor.join('.')}): pick a newer channel, or install connected.`);
+    }
+    if (d.storage === 'odf' && d.odfProfile === 'lean' && olderThan(minor, [4, 15])) {
+      errors.push(`The ODF "lean" profile needs OpenShift 4.15 or later (ODF 4.14 has no resource profiles): use the lab profile.`);
+    }
   }
   if (d.storage === 'odf' && storageNodes(d) < 3) {
     errors.push('ODF needs at least 3 nodes (not SNO).');
