@@ -41,9 +41,9 @@ resource "vmmanager_cloud_image" "debian" {
   keep_on_destroy = true
 }
 
-resource "vmmanager_cloud_image" "alma" {
-  distribution    = "almalinux"
-  version         = "9"
+resource "vmmanager_cloud_image" "centos" {
+  distribution    = "centos"
+  version         = "9-stream"
   keep_on_destroy = true # the group router
 }
 
@@ -55,7 +55,7 @@ resource "vmmanager_cluster" "air" {
   cloud_image_id = vmmanager_cloud_image.debian.id
   disconnected   = true
   mirror_images  = ["docker.io/library/redis:7-alpine"]
-  depends_on     = [vmmanager_cloud_image.alma]
+  depends_on     = [vmmanager_cloud_image.centos]
 }
 
 output "api_endpoint" {

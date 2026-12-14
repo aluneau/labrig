@@ -44,7 +44,7 @@ to the generated cloud-config. It runs before package installs, so `dnf` works a
 `#cloud-config` user-data gets it too, unless it has its own `rh_subscription`. Other user-data (scripts) is left
 alone. Without a registration method the VM boots but has no repositories.
 
-Group routers stay on AlmaLinux / Rocky / CentOS Stream (no subscription used per router).
+Group routers stay on CentOS Stream 9 (no subscription used per router).
 
 ## Limits
 

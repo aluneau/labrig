@@ -46,7 +46,7 @@ variable "egress" {
 resource "vmmanager_group" "lab" {
   name         = var.name
   cidr         = var.cidr
-  router_image = "almalinux-9"
+  router_image = "centos-9-stream"
 
   ipv6 = {
     enabled = true

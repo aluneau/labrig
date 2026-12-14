@@ -42,7 +42,7 @@ from app.services import ipv6_service
 from app.services import budget
 from app.services import router_cases
 from app.services import wireguard_service as wgs
-from app.services.router_service import EL_IMAGES, STATE_DIR, get_backend
+from app.services.router_service import ROUTER_IMAGE, ROUTER_IMAGE_LABEL, STATE_DIR, get_backend
 from app.services.task_service import task_service
 from app.services.vm_service import vm_service
 
@@ -137,11 +137,11 @@ class GroupService:
     def _default_router_image(self, db: Session) -> str:
         ready = {f"{i.distribution}-{i.version}".lower() for i in cloud_image_service.list_images(db)
                  if i.status == "ready"}
-        for slug in EL_IMAGES:
-            if slug in ready:
-                return slug
-        raise ValueError("The router needs an EL cloud image (AlmaLinux 9/10, Rocky 9 or CentOS Stream): "
-                         "download one on the Storage page")
+        if ROUTER_IMAGE in ready:
+            return ROUTER_IMAGE
+        raise ValueError(f"The router uses the {ROUTER_IMAGE_LABEL} cloud image ({ROUTER_IMAGE}), which is not "
+                         f"downloaded: download it on the Storage page (Cloud images > CentOS Stream 9-stream), "
+                         f"or name another ready EL image in router.image")
 
     # Spec normalization
 
