@@ -1225,16 +1225,26 @@ class ClusterService:
                             "image": f"{image.distribution} {image.version}",
                             "el": image.distribution in EL_DISTRIBUTIONS}
             db.commit()
-        budget.enforce(budget.plan_workers(db, cluster, count))
+        if worker:  # size of these workers, and of the next ones by default (same as OpenShift)
+            worker = {**((cluster.spec or {}).get("worker") or {}), **worker}
+        budget.enforce(budget.plan_workers(db, cluster, count, worker))
 
         def run(db: Session, task: Task, cluster_id: int, count: int) -> Dict[str, Any]:
             def body(cluster: Cluster) -> Dict[str, Any]:
                 last = max((_node_index(n.name) for n in cluster.nodes if n.role == "worker"), default=-1)
                 names = self._node_names(cluster.name, 0, count, last + 1)
                 self._set_status(db, cluster, "provisioning", f"Adding {', '.join(names)}")
+                if worker:
+                    cluster.spec = {**cluster.spec, "worker": worker}
+                    db.commit()
                 network = network_for(cluster)
                 network.ensure()
-                added = self._add_nodes(db, task, cluster, network, [(n, "worker") for n in names], 5, 30)
+                try:
+                    added = self._add_nodes(db, task, cluster, network, [(n, "worker") for n in names], 5, 30)
+                except Exception:
+                    db.rollback()
+                    self._drop_unbuilt(db, cluster, names)
+                    raise
                 driver = get_driver(cluster.type)
                 if driver.orchestrated:
                     driver.bootstrap(self._ops(db, task, cluster), self._ctx(cluster),
@@ -1243,8 +1253,21 @@ class ClusterService:
                 cluster.spec = {**cluster.spec, "workers": sum(1 for n in cluster.nodes if n.role == "worker")}
                 self._set_status(db, cluster, "ready", None)
                 return {**result, "added": names}
-            return self._guarded(db, task, cluster_id, body)
+            # a failed add leaves a working cluster: back to ready, with the error as its message
+            return self._guarded(db, task, cluster_id, body, failed_status="ready")
         return self._run_task(db, cluster, "scale", "Add workers to", run, count)
+
+    def _drop_unbuilt(self, db: Session, cluster: Cluster, names: List[str]) -> None:
+        """A failed add: forget the new nodes whose VM was never created; the others stay listed, to be removed
+        like any worker"""
+        try:
+            db.refresh(cluster)
+            for node in [n for n in cluster.nodes if n.name in names and libvirt_client.get_vm(n.name) is None]:
+                self._release_node(cluster, node)
+                cluster.nodes.remove(node)
+            db.commit()
+        except Exception:  # never hide the original error
+            logger.exception(f"Could not clean up the new workers of {cluster.name}")
 
     def remove_node(self, db: Session, cluster: Cluster, node_name: str) -> Task:
         node = next((n for n in cluster.nodes if n.name == node_name), None)
@@ -1282,18 +1305,24 @@ class ClusterService:
             return self._guarded(db, task, cluster_id, body)
         return self._run_task(db, cluster, "scale", f"Remove {node_name} from", run, node_name)
 
+    @staticmethod
+    def _release_node(cluster: Cluster, node: ClusterNode, network: Optional[ClusterNetwork] = None) -> None:
+        """The node's reservation and DNS names"""
+        network = network or network_for(cluster)
+        try:
+            if node.mac:
+                network.release(node.mac)
+            if node.ip:
+                network.unpublish(node.ip)
+            network.commit()
+        except (libvirt.libvirtError, ValueError, RuntimeError) as e:
+            logger.warning(f"Could not remove the records of {node.name} from {cluster.network}: {e}")
+
     def _delete_node_resources(self, cluster: Cluster, node: ClusterNode, whole_cluster: bool = False,
                                network: Optional[ClusterNetwork] = None) -> None:
         network = network or network_for(cluster)
         if not whole_cluster:  # the whole cluster: destroy() drops everything at once
-            try:
-                if node.mac:
-                    network.release(node.mac)
-                if node.ip:
-                    network.unpublish(node.ip)
-                network.commit()
-            except (libvirt.libvirtError, ValueError, RuntimeError) as e:
-                logger.warning(f"Could not remove the records of {node.name} from {cluster.network}: {e}")
+            self._release_node(cluster, node, network)
         libvirt_client.delete_vm(node.name, delete_disks=True)
 
     def delete_cluster(self, db: Session, cluster: Cluster) -> None:

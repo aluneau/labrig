@@ -266,8 +266,8 @@ def member_cloud_config(spec: GroupSpec, config: Dict[str, Any]) -> bool:
     ])
     # Package managers first (bootcmd runs before cloud-init installs packages, on every boot)
     config.setdefault("bootcmd", []).extend([
-        f"if [ -d /etc/apt/apt.conf.d ]; then printf 'Acquire::http::Proxy \"{url}\";\\n"
-        f"Acquire::https::Proxy \"{url}\";\\n' > /etc/apt/apt.conf.d/90vmm-proxy; fi",
+        f"if [ -d /etc/apt/apt.conf.d ]; then printf '%s\\n' 'Acquire::http::Proxy \"{url}\";' "
+        f"'Acquire::https::Proxy \"{url}\";' > /etc/apt/apt.conf.d/90vmm-proxy; fi",
         f"if [ -f /etc/dnf/dnf.conf ] && ! grep -q '^proxy=' /etc/dnf/dnf.conf; then echo 'proxy={url}' >> /etc/dnf/dnf.conf; fi",
     ])
     return True

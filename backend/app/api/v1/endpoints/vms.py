@@ -1,11 +1,13 @@
 """VM endpoints"""
 import asyncio
 from typing import List, Literal
+import libvirt
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.database import get_db, SessionLocal
+from app.libvirt_client import libvirt_client
 from app.schemas import VM, VMCreate, VMUpdate, VMDetail, VMConsole
 from app.services.vm_service import vm_service
 from app.services import budget
@@ -105,26 +107,33 @@ def get_vm_console(vm_id: int, db: Session = Depends(get_db)):
     return console
 
 
-def _console_for(vm_id: int):
+def _open_console(vm_id: int):
+    """Connected socket; None when the VM is off or has no VNC console"""
     with SessionLocal() as db:
-        return vm_service.get_console(db, vm_id)
+        vm = vm_service.get_vm(db, vm_id)
+        console = vm_service.get_console(db, vm_id)
+    if not vm or not console or console.get("type") != "vnc" \
+            or (libvirt_client.get_vm(vm.name) or {}).get("state") not in ("running", "paused"):
+        return None
+    return libvirt_client.open_console(vm.name)
 
 
 @router.websocket("/{vm_id}/vnc")
 async def vm_vnc(websocket: WebSocket, vm_id: int):
-    """WebSocket <-> VNC bridge for noVNC (the VM's VNC server stays on localhost)"""
-    console = await run_in_threadpool(_console_for, vm_id)
+    """WebSocket <-> VNC bridge for noVNC (the VM's VNC server has no port, see VNC_LISTEN)"""
     subprotocol = "binary" if "binary" in websocket.scope.get("subprotocols", []) else None
     await websocket.accept(subprotocol=subprotocol)
 
-    if not console or console.get("type") != "vnc" or not console.get("port"):
-        await websocket.close(code=4404, reason="VM is not running or has no VNC console")
-        return
-
     try:
-        reader, writer = await asyncio.open_connection(console["host"], console["port"])
-    except OSError as e:
-        await websocket.close(code=4502, reason=f"Cannot reach VNC server: {e}")
+        sock = await run_in_threadpool(_open_console, vm_id)
+        if sock is None:
+            await websocket.close(code=4404, reason="VM is not running or has no VNC console")
+            return
+        sock.setblocking(False)
+        reader, writer = await asyncio.open_connection(sock=sock)
+    except (OSError, libvirt.libvirtError) as e:  # a close reason holds 123 bytes at most
+        reason = f"Cannot reach VNC server: {e}".encode()[:120].decode(errors="ignore")
+        await websocket.close(code=4502, reason=reason)
         return
 
     async def browser_to_vnc():

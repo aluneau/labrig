@@ -57,8 +57,9 @@ class GitOpsService:
         return path
 
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        from app.services import git_server_service
         return subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True,
-                              env=_ENV, timeout=60, check=check)
+                              env={**_ENV, **git_server_service.git_auth_env()}, timeout=60, check=check)
 
     def _ensure_repo(self) -> bool:
         """git init the repo on first use. False (disabled) if git isn't installed."""

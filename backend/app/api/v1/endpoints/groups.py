@@ -492,20 +492,23 @@ def add_spokes(group_id: int, data: SpokeRequest, db: Session = Depends(get_db))
     if problem:
         raise HTTPException(status_code=400, detail=problem)
     group = _group_or_404(db, group_id)
-    spec = GroupSpec.model_validate(group.spec)
-    names = {m.name for m in spec.members}
-    added, i = [], 1
-    while len(added) < data.count:
-        name = f"{data.prefix}-{i}"
-        i += 1
-        if name not in names:
-            added.append(MemberSpec(name=name, source="empty", memory=data.memory, vcpu=data.vcpu,
-                                    disk_size=data.disk_size, role="spoke", bmc=True))
-    spec.members += added
-    try:
-        group_service.update_group(db, group_id, spec)
-    except (ValueError, RuntimeError) as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    with group_service._editing(db, group_id) as group:
+        if group is None:
+            raise HTTPException(status_code=404, detail="Group not found")
+        spec = GroupSpec.model_validate(group.spec)
+        names = {m.name for m in spec.members}
+        added, i = [], 1
+        while len(added) < data.count:
+            name = f"{data.prefix}-{i}"
+            i += 1
+            if name not in names:
+                added.append(MemberSpec(name=name, source="empty", memory=data.memory, vcpu=data.vcpu,
+                                        disk_size=data.disk_size, role="spoke", bmc=True))
+        spec.members += added
+        try:
+            group_service.update_group(db, group_id, spec)
+        except (ValueError, RuntimeError) as e:
+            raise HTTPException(status_code=400, detail=str(e))
     from app.libvirt_client import libvirt_client
     from app.services.group_service import member_vm_name
     for m in added:  # nothing to boot yet: the hub powers them on with its discovery ISO

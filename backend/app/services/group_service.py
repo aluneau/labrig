@@ -16,13 +16,15 @@ import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from xml.sax.saxutils import escape
 
 import libvirt
 import yaml
 from pydantic import ValidationError
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import ObjectDeletedError
 
@@ -42,7 +44,9 @@ from app.services import ipv6_service
 from app.services import budget
 from app.services import router_cases
 from app.services import wireguard_service as wgs
-from app.services.router_service import ROUTER_IMAGE, ROUTER_IMAGE_LABEL, STATE_DIR, get_backend
+from app.services.router_service import (
+    CONSOLE_AUTOLOGIN, NO_AUTOLOGIN, ROUTER_IMAGE, ROUTER_IMAGE_LABEL, STATE_DIR, get_backend,
+)
 from app.services.task_service import task_service
 from app.services.vm_service import vm_service
 
@@ -94,10 +98,26 @@ class GroupService:
         self._locks: Dict[str, threading.Lock] = {}
         self._locks_lock = threading.Lock()
 
-    def _lock(self, name: str) -> threading.Lock:
-        """One spec change / push at a time per group"""
+    def _lock(self, name: str) -> threading.RLock:
+        """One spec change / push at a time per group. Re-entrant: an edit holds it from reading the stored spec
+        to saving it (_editing), through update_group"""
         with self._locks_lock:
-            return self._locks.setdefault(name, threading.Lock())
+            return self._locks.setdefault(name, threading.RLock())
+
+    @contextmanager
+    def _editing(self, db: Session, group_id: int) -> Iterator[Optional[Group]]:
+        """The group, locked and re-read: a spec changed by a request that held the lock before this one must
+        not be overwritten with an older copy. None when there is no such group."""
+        group = self.get_group(db, group_id)
+        if group is None:
+            yield None
+            return
+        with self._lock(group.name):
+            try:
+                db.refresh(group)
+            except InvalidRequestError:  # deleted while waiting for the lock
+                group = None
+            yield group
 
     # Lookup
 
@@ -524,6 +544,10 @@ class GroupService:
         spec = GroupSpec.model_validate(group.spec)
         vm_name = router_vm_name(spec.name)
         rendered = get_backend(spec.router.flavour).render(spec)
+        if CONSOLE_AUTOLOGIN in rendered.files and libvirt_client.console_on_tcp(vm_name):
+            # started before consoles became private: its VNC port has no password, so no root shell on it
+            # until the router is next started
+            rendered.files[CONSOLE_AUTOLOGIN] = NO_AUTOLOGIN
         try:
             libvirt_client.set_domain_group_metadata(vm_name, spec.name, "router", spec=spec.model_dump(mode="json"))
         except libvirt.libvirtError as e:
@@ -563,9 +587,14 @@ class GroupService:
         key = wgs.read_router_key(rtr)
         if key is None or key == wg.public_key:
             return
-        wg.public_key = key
-        group.spec = spec.model_dump(mode="json")
-        db.commit()
+        with self._lock(group.name):
+            db.refresh(group)
+            spec = GroupSpec.model_validate(group.spec)
+            if spec.router.wireguard is None:
+                return
+            spec.router.wireguard.public_key = key
+            group.spec = spec.model_dump(mode="json")
+            db.commit()
         try:
             libvirt_client.set_domain_group_metadata(rtr, spec.name, "router", spec=group.spec)
         except libvirt.libvirtError as e:
@@ -587,10 +616,9 @@ class GroupService:
 
     def update_group(self, db: Session, group_id: int, new: GroupSpec, replace_members: bool = False,
                      removed_disks: bool = True) -> Optional[Group]:
-        group = self.get_group(db, group_id)
-        if not group:
-            return None
-        with self._lock(group.name):
+        with self._editing(db, group_id) as group:
+            if not group:
+                return None
             return self._update(db, group, new, replace_members, removed_disks)
 
     def _update(self, db: Session, group: Group, new: GroupSpec, replace_members: bool,
@@ -654,12 +682,13 @@ class GroupService:
             self.push_router_config(db, group)
             self._registry_changed(db, group, old, spec)
             for m in added + [m for m in spec.members if m.name in replaced]:
-                try:
-                    self._create_member(db, spec, m, start=router_running)
-                except Exception:
-                    if m in added:
-                        self._drop_member(db, group, spec, m.name)
-                    raise
+                self._create_member(db, spec, m, start=router_running)
+        except Exception:
+            # new members without a VM (theirs failed, or a step before it) don't stay in the spec
+            ghosts = [m.name for m in added if libvirt_client.get_vm(member_vm_name(spec.name, m.name)) is None]
+            if ghosts:
+                self._drop_members(db, group, spec, ghosts)
+            raise
         finally:
             group.status = previous_status
             db.commit()
@@ -887,9 +916,12 @@ class GroupService:
                 libvirt_client.update_dhcp_host(spec.uplink, "add", mac, ip, rtr)
                 logger.info(f"Reserved {ip} for {rtr} on {spec.uplink}")
         if ip != spec.router.uplink_ip:
-            spec.router.uplink_ip = ip
-            group.spec = spec.model_dump(mode="json")
-            db.commit()
+            with self._lock(group.name):
+                db.refresh(group)  # the spec may have changed while waiting for the lease
+                spec = GroupSpec.model_validate(group.spec)
+                spec.router.uplink_ip = ip
+                group.spec = spec.model_dump(mode="json")
+                db.commit()
             try:
                 libvirt_client.set_domain_group_metadata(rtr, spec.name, "router", spec=group.spec)
             except libvirt.libvirtError as e:
@@ -912,53 +944,56 @@ class GroupService:
         except libvirt.libvirtError as e:
             logger.warning(f"Could not remove the uplink reservation of group {spec.name}: {e}")
 
-    def _drop_member(self, db: Session, group: Group, spec: GroupSpec, name: str) -> None:
-        """Undo adding a member whose VM could not be created (spec + router config)"""
-        spec.members = [m for m in spec.members if m.name != name]
-        group.spec = spec.model_dump(mode="json")
+    def _drop_members(self, db: Session, group: Group, spec: GroupSpec, names: List[str]) -> None:
+        """Undo adding members whose VM could not be created (spec + router config)"""
+        db.rollback()
+        spec.members = [m for m in spec.members if m.name not in names]
+        stored = GroupSpec.model_validate(group.spec)  # it may hold more than `spec` (WireGuard key just read)
+        stored.members = [m for m in stored.members if m.name not in names]
+        group.spec = stored.model_dump(mode="json")
         db.commit()
         try:
             self.push_router_config(db, group)
         except RuntimeError as e:
-            logger.warning(f"Could not remove member {name} from the router config: {e}")
+            logger.warning(f"Could not remove {', '.join(names)} from the router config: {e}")
 
     def add_member(self, db: Session, group_id: int, member: MemberSpec) -> Optional[Group]:
-        group = self.get_group(db, group_id)
-        if not group:
-            return None
-        spec = GroupSpec.model_validate(group.spec)
-        if any(m.name == member.name for m in spec.members):
-            raise ValueError(f"Member '{member.name}' already exists")
-        spec.members.append(member)
-        return self.update_group(db, group_id, spec)
+        with self._editing(db, group_id) as group:
+            if not group:
+                return None
+            spec = GroupSpec.model_validate(group.spec)
+            if any(m.name == member.name for m in spec.members):
+                raise ValueError(f"Member '{member.name}' already exists")
+            spec.members.append(member)
+            return self.update_group(db, group_id, spec)
 
     def remove_member(self, db: Session, group_id: int, name: str, delete_disks: bool) -> Optional[Group]:
-        group = self.get_group(db, group_id)
-        if not group:
-            return None
-        spec = GroupSpec.model_validate(group.spec)
-        if not any(m.name == name for m in spec.members):
-            raise LookupError(f"Member '{name}' not found")
-        spec.members = [m for m in spec.members if m.name != name]
-        return self.update_group(db, group_id, spec, removed_disks=delete_disks)
+        with self._editing(db, group_id) as group:
+            if not group:
+                return None
+            spec = GroupSpec.model_validate(group.spec)
+            if not any(m.name == name for m in spec.members):
+                raise LookupError(f"Member '{name}' not found")
+            spec.members = [m for m in spec.members if m.name != name]
+            return self.update_group(db, group_id, spec, removed_disks=delete_disks)
 
     def set_dns_record(self, db: Session, group_id: int, record: DNSRecord) -> Optional[Group]:
-        group = self.get_group(db, group_id)
-        if not group:
-            return None
-        spec = GroupSpec.model_validate(group.spec)
-        spec.router.dns.records = [r for r in spec.router.dns.records if r.name != record.name] + [record]
-        return self.update_group(db, group_id, spec)
+        with self._editing(db, group_id) as group:
+            if not group:
+                return None
+            spec = GroupSpec.model_validate(group.spec)
+            spec.router.dns.records = [r for r in spec.router.dns.records if r.name != record.name] + [record]
+            return self.update_group(db, group_id, spec)
 
     def remove_dns_record(self, db: Session, group_id: int, name: str) -> Optional[Group]:
-        group = self.get_group(db, group_id)
-        if not group:
-            return None
-        spec = GroupSpec.model_validate(group.spec)
-        if not any(r.name == name for r in spec.router.dns.records):
-            raise LookupError(f"DNS record '{name}' not found")
-        spec.router.dns.records = [r for r in spec.router.dns.records if r.name != name]
-        return self.update_group(db, group_id, spec)
+        with self._editing(db, group_id) as group:
+            if not group:
+                return None
+            spec = GroupSpec.model_validate(group.spec)
+            if not any(r.name == name for r in spec.router.dns.records):
+                raise LookupError(f"DNS record '{name}' not found")
+            spec.router.dns.records = [r for r in spec.router.dns.records if r.name != name]
+            return self.update_group(db, group_id, spec)
 
     def _delete_member_vm(self, group: str, member: str, delete_disks: bool) -> None:
         vm_name = member_vm_name(group, member)
@@ -1118,18 +1153,18 @@ class GroupService:
     def set_wireguard(self, db: Session, group_id: int, enabled: bool, listen_port: Optional[int] = None,
                       host_port: Optional[int] = None) -> Optional[Group]:
         """Enable / disable the router's WireGuard (disabled keeps keys and peers)"""
-        group = self.get_group(db, group_id)
-        if not group:
-            return None
-        spec = GroupSpec.model_validate(group.spec)
-        wg = spec.router.wireguard or WireGuardSpec(enabled=enabled)
-        wg.enabled = enabled
-        if listen_port:
-            wg.listen_port = listen_port
-        if host_port:
-            wg.host_port = host_port
-        spec.router.wireguard = wg
-        return self.update_group(db, group_id, spec)
+        with self._editing(db, group_id) as group:
+            if not group:
+                return None
+            spec = GroupSpec.model_validate(group.spec)
+            wg = spec.router.wireguard or WireGuardSpec(enabled=enabled)
+            wg.enabled = enabled
+            if listen_port:
+                wg.listen_port = listen_port
+            if host_port:
+                wg.host_port = host_port
+            spec.router.wireguard = wg
+            return self.update_group(db, group_id, spec)
 
     def add_wg_peer(self, db: Session, group_id: int, name: str, public_key: Optional[str] = None,
                     endpoint_host: Optional[str] = None, allowed_ips: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -1235,27 +1270,27 @@ class GroupService:
         """Enable / disable / configure BGP on the router (applied live). settings_in: the BGPSettings
         fields; None = keep. announce_ranges / neighbors given here replace the user's own ones (those
         owned by a cluster always stay)."""
-        group = self.get_group(db, group_id)
-        if not group:
-            return None
-        spec = GroupSpec.model_validate(group.spec)
-        bgp = spec.router.bgp or BGPSpec(enabled=settings_in.get("enabled", True))
-        bgp.enabled = settings_in.get("enabled", True)
-        for key in ("asn", "listen", "maximum_paths"):
-            if settings_in.get(key) is not None:
-                setattr(bgp, key, settings_in[key])
-        if settings_in.get("any_peer_asn"):
-            bgp.peer_asn = None
-        elif settings_in.get("peer_asn") is not None:
-            bgp.peer_asn = settings_in["peer_asn"]
-        if settings_in.get("announce_ranges") is not None:
-            bgp.announce_ranges = [BGPAnnounceRange.model_validate(r) for r in settings_in["announce_ranges"]]
-        if settings_in.get("neighbors") is not None:
-            bgp.neighbors = [BGPNeighbor.model_validate(n) for n in settings_in["neighbors"]]
-        if settings_in.get("bfd") is not None:
-            bgp.bfd = BFDSpec.model_validate(settings_in["bfd"])
-        spec.router.bgp = bgp
-        return self.update_group(db, group_id, spec)
+        with self._editing(db, group_id) as group:
+            if not group:
+                return None
+            spec = GroupSpec.model_validate(group.spec)
+            bgp = spec.router.bgp or BGPSpec(enabled=settings_in.get("enabled", True))
+            bgp.enabled = settings_in.get("enabled", True)
+            for key in ("asn", "listen", "maximum_paths"):
+                if settings_in.get(key) is not None:
+                    setattr(bgp, key, settings_in[key])
+            if settings_in.get("any_peer_asn"):
+                bgp.peer_asn = None
+            elif settings_in.get("peer_asn") is not None:
+                bgp.peer_asn = settings_in["peer_asn"]
+            if settings_in.get("announce_ranges") is not None:
+                bgp.announce_ranges = [BGPAnnounceRange.model_validate(r) for r in settings_in["announce_ranges"]]
+            if settings_in.get("neighbors") is not None:
+                bgp.neighbors = [BGPNeighbor.model_validate(n) for n in settings_in["neighbors"]]
+            if settings_in.get("bfd") is not None:
+                bgp.bfd = BFDSpec.model_validate(settings_in["bfd"])
+            spec.router.bgp = bgp
+            return self.update_group(db, group_id, spec)
 
     def bgp_status(self, group: Group) -> Dict[str, Any]:
         spec = GroupSpec.model_validate(group.spec)
@@ -1423,41 +1458,41 @@ class GroupService:
     def set_dhcp_host(self, db: Session, group_id: int, host: DHCPHostSpec,
                       replace_mac: Optional[str] = None) -> Optional[Group]:
         """Add a reservation, or replace the one for replace_mac (applied live on the router)"""
-        group = self.get_group(db, group_id)
-        if not group:
-            return None
-        spec = GroupSpec.model_validate(group.spec)
-        hosts = spec.dhcp_hosts
-        if replace_mac is not None:
-            replace_mac = replace_mac.lower()
-            if not any(h.mac == replace_mac for h in hosts):
-                raise LookupError(f"No reservation for {replace_mac}")
-            hosts = [h for h in hosts if h.mac != replace_mac]
-        if any(h.mac == host.mac for h in hosts):
-            raise ValueError(f"{host.mac} already has a reservation "
-                             f"({next(h.ip for h in hosts if h.mac == host.mac)})")
-        spec.dhcp_hosts = hosts + [host]
-        try:
-            spec = GroupSpec.model_validate(spec.model_dump())  # conflicts, with a readable message
-        except ValidationError as e:
-            raise ValueError("; ".join(err["msg"].replace("Value error, ", "") for err in e.errors()))
-        return self.update_group(db, group_id, spec)
+        with self._editing(db, group_id) as group:
+            if not group:
+                return None
+            spec = GroupSpec.model_validate(group.spec)
+            hosts = spec.dhcp_hosts
+            if replace_mac is not None:
+                replace_mac = replace_mac.lower()
+                if not any(h.mac == replace_mac for h in hosts):
+                    raise LookupError(f"No reservation for {replace_mac}")
+                hosts = [h for h in hosts if h.mac != replace_mac]
+            if any(h.mac == host.mac for h in hosts):
+                raise ValueError(f"{host.mac} already has a reservation "
+                                 f"({next(h.ip for h in hosts if h.mac == host.mac)})")
+            spec.dhcp_hosts = hosts + [host]
+            try:
+                spec = GroupSpec.model_validate(spec.model_dump())  # conflicts, with a readable message
+            except ValidationError as e:
+                raise ValueError("; ".join(err["msg"].replace("Value error, ", "") for err in e.errors()))
+            return self.update_group(db, group_id, spec)
 
     def remove_dhcp_host(self, db: Session, group_id: int, mac: str, release_lease: bool = False) -> Optional[Group]:
         """Remove a reservation; release_lease also drops the MAC's current lease on the router"""
-        group = self.get_group(db, group_id)
-        if not group:
-            return None
-        mac = mac.lower()
-        spec = GroupSpec.model_validate(group.spec)
-        if not any(h.mac == mac for h in spec.dhcp_hosts):
-            raise LookupError(f"No reservation for {mac}")
-        spec.dhcp_hosts = [h for h in spec.dhcp_hosts if h.mac != mac]
-        group = self.update_group(db, group_id, spec)
-        if release_lease and any(lease["mac"] == mac and lease.get("family", "ipv4") == "ipv4"
-                                 for lease in self.leases(group)):
-            self.release_lease(db, group_id, mac, force=True)
-        return group
+        with self._editing(db, group_id) as group:
+            if not group:
+                return None
+            mac = mac.lower()
+            spec = GroupSpec.model_validate(group.spec)
+            if not any(h.mac == mac for h in spec.dhcp_hosts):
+                raise LookupError(f"No reservation for {mac}")
+            spec.dhcp_hosts = [h for h in spec.dhcp_hosts if h.mac != mac]
+            group = self.update_group(db, group_id, spec)
+            if release_lease and any(lease["mac"] == mac and lease.get("family", "ipv4") == "ipv4"
+                                     for lease in self.leases(group)):
+                self.release_lease(db, group_id, mac, force=True)
+            return group
 
     @staticmethod
     def _read_leases(vm_name: str, spec: Optional[GroupSpec] = None) -> List[Dict[str, Any]]:

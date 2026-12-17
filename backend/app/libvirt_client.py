@@ -2,6 +2,7 @@
 import base64
 import json
 import libvirt
+import socket
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -302,7 +303,12 @@ class LibvirtClient:
         iommu: add a virtual IOMMU (domain_xml.set_iommu), for vfio / VF passthrough in the guest."""
         conn = self.connect()
         boot_xml = "\n".join(f"<boot dev='{d}'/>" for d in (boot_devs or ["hd"]))
-        listen = quoteattr(settings.VNC_LISTEN)
+        if settings.private_consoles:
+            graphics = "<graphics type='vnc'><listen type='none'/></graphics>"
+        else:
+            listen = quoteattr(settings.VNC_LISTEN)
+            graphics = (f"<graphics type='vnc' port='-1' autoport='yes' listen={listen}>"
+                        f"<listen type='address' address={listen}/></graphics>")
         # libvirt only creates as many pcie-root-ports as the devices need, and hot-plugging a
         # disk or NIC on q35 needs a free one: declare 16 (~8 spare after the built-in devices)
         root_ports = "<controller type='pci' index='0' model='pcie-root'/>" + \
@@ -345,9 +351,7 @@ class LibvirtClient:
                     <target type='virtio' name='org.qemu.guest_agent.0'/>
                 </channel>
                 <input type='tablet' bus='usb'/>
-                <graphics type='vnc' port='-1' autoport='yes' listen={listen}>
-                    <listen type='address' address={listen}/>
-                </graphics>
+                {graphics}
                 <video>
                     <model type='virtio'/>
                 </video>
@@ -396,6 +400,7 @@ class LibvirtClient:
             logger.exception("power history")
 
     def start_vm(self, name: str) -> None:
+        self._make_console_private(name)
         self.connect().lookupByName(name).create()
         power_history.app_action(name, "start")
         logger.info(f"Started VM {name}")
@@ -493,6 +498,40 @@ class LibvirtClient:
             "host": listen if listen not in ("0.0.0.0", "::") else "127.0.0.1",
             "port": port if port > 0 else None,
         }
+
+    def console_on_tcp(self, name: str) -> bool:
+        """The running VM's console listens on a TCP port"""
+        console = self.get_vm_console(name)
+        return bool(console and console["port"])
+
+    def open_console(self, name: str) -> socket.socket:
+        """Socket connected to the running VM's VNC server. Goes through libvirt (works without any VNC port),
+        else through the port of VMs that have one."""
+        try:
+            fd = self._domain(name).openGraphicsFD(0, libvirt.VIR_DOMAIN_OPEN_GRAPHICS_SKIPAUTH)
+            return socket.socket(fileno=fd)
+        except libvirt.libvirtError as e:
+            console = self.get_vm_console(name)
+            if not console or not console["port"]:
+                raise OSError(str(e))
+        return socket.create_connection((console["host"], console["port"]), timeout=10)
+
+    def _make_console_private(self, name: str) -> None:
+        """Before a cold start: VMs of lab groups and clusters created when consoles had a TCP port lose it
+        (VNC_LISTEN=none). Other VMs may be used with another viewer: left alone."""
+        if not settings.private_consoles:
+            return
+        try:
+            domain = self._domain(name)
+            if domain.isActive():
+                return
+            root = ET.fromstring(domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE | libvirt.VIR_DOMAIN_XML_SECURE))
+            if not domain_xml.is_lab_vm(root) or not domain_xml.make_console_private(root):
+                return
+            self.connect().defineXML(ET.tostring(root, encoding="unicode"))
+            logger.info(f"{name}: console port removed")
+        except libvirt.libvirtError as e:
+            logger.warning(f"Could not remove the console port of {name}: {e}")
 
     def get_vm_nics(self, name: str) -> List[Dict[str, Any]]:
         """NICs of the running and saved definitions, in device order (available when the VM is off).
@@ -794,6 +833,7 @@ class LibvirtClient:
 
         The running instance keeps this order (guest reboots too); the next cold start uses the original.
         """
+        self._make_console_private(name)
         conn = self.connect()
         domain = conn.lookupByName(name)
         original = domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE | libvirt.VIR_DOMAIN_XML_SECURE)

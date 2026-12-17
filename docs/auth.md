@@ -139,13 +139,20 @@ known account name on purpose. Expose the app only to networks you trust, or ski
   `--proxy-headers`, or with `AUTH_COOKIE_SECURE=true`. The login backoff then sees the proxy's IP unless
   uvicorn trusts its `X-Forwarded-For` (`--forwarded-allow-ips`).
 
+- **API tokens** made with a token that expires expire with it at the latest, and such a token can't read the
+  default `cli` token (which never expires).
+- **VM consoles** have no TCP port (`VNC_LISTEN=none`): a VNC port has no password, so any local account could
+  open the console without logging in here. Routers and lab / cluster VMs created before 0.1.8 lose their port at
+  their next cold start; other existing VMs keep theirs on 127.0.0.1 (remove it in their XML, or recreate them).
+
 ## Turning authentication off
 
 `AUTH_ENABLED=false` in `backend/.env` (or `scripts/setup.sh --no-auth`, which writes it; `--auth` turns it
 back on), then restart the service. Everything then works as before authentication existed: no login and
 no tokens, and everyone is admin. The masthead shows an orange **authentication disabled** label. The log
 warns at startup, more loudly when the app listens on a non-loopback address. Use this only on a single-user
-machine listening on 127.0.0.1. Tokens created earlier stay in the DB and work again once authentication is
+machine listening on 127.0.0.1. Writes and console WebSockets coming from other web sites are still refused
+(`Origin` check; a site using DNS rebinding could get around it). Tokens created earlier stay in the DB and work again once authentication is
 back on.
 
 ## Settings (`backend/.env`)

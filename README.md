@@ -216,12 +216,12 @@ Environment variables or `backend/.env`:
 | `HELPER_PATH` | `/usr/libexec/vm-manager/helper` | Privileged helper (installed by setup.sh) |
 | `DEFAULT_POOL_NAME` / `DEFAULT_POOL_PATH` | `default` / `/var/lib/libvirt/images` | Pool for new disks, ISOs and cloud images; created if missing |
 | `DEFAULT_NETWORK` | `default` | Network for new VMs |
-| `VNC_LISTEN` | `127.0.0.1` | `0.0.0.0` exposes VM consoles (no password) to the LAN |
+| `VNC_LISTEN` | `none` | `none`: consoles have no port, only the app (and libvirt clients such as virt-manager) opens them. An address = a port without password: `127.0.0.1` for every local account, `0.0.0.0` for the LAN; routers then have no console autologin |
 | `DATABASE_URL` | `sqlite:///backend/data/vmanager.db` | |
 | `CLUSTER_SUBNET_POOL` | `10.43.0.0/16` | New cluster networks get the first free /24 of it |
 | `AUTH_ENABLED` | `true` | Login with Linux accounts (PAM); `false` = no login. `AUTH_ADMIN_GROUPS`, `AUTH_VIEWER_GROUPS`… in [docs/auth.md](docs/auth.md) |
 
-VNC servers listen on localhost; the web console reaches them through the backend's WebSocket bridge,
+VM consoles have no TCP port; the web console reaches them through the backend's WebSocket bridge,
 so nothing else needs to be exposed.
 
 ## OpenTofu

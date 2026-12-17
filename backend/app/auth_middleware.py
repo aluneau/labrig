@@ -44,9 +44,12 @@ CLI_TOKEN_PATH = "/api/v1/auth/tokens/cli"
 MCP_PATH = "/api/mcp"
 # Secrets inside ordinary JSON reads (group specs: members' login password, proxy credentials, raw cloud-init):
 # masked for viewers
-SECRET_KEYS = {"password", "user_data", "url_with_auth", "private_key", "kubeadmin_password", "token", "secret"}
+# "yaml" = the raw text of a template (one saved from a group holds its passwords)
+SECRET_KEYS = {"yaml", "password", "user_data", "url_with_auth", "private_key", "kubeadmin_password", "token", "secret"}
 URL_CREDS_RE = re.compile(r"(//)[^/@\s:]+:[^/@\s]+@")
 REDACTED = "***"
+# Libvirt XML inside JSON (VM details): a router's <metadata> holds its group's whole spec, passwords included
+XML_METADATA_RE = re.compile(r"<metadata\b.*</metadata>", re.S)
 
 
 def redact(value):
@@ -56,8 +59,11 @@ def redact(value):
                 for k, v in value.items()}
     if isinstance(value, list):
         return [redact(v) for v in value]
-    if isinstance(value, str) and "@" in value:
-        return URL_CREDS_RE.sub(r"\1***@", value)
+    if isinstance(value, str):
+        if "<metadata" in value:
+            value = XML_METADATA_RE.sub("<metadata/>", value)
+        if "@" in value:
+            value = URL_CREDS_RE.sub(r"\1***@", value)
     return value
 
 
@@ -126,6 +132,13 @@ class AuthMiddleware:
 
         if not settings.AUTH_ENABLED:
             state["user"] = ANONYMOUS_ADMIN
+            # No login, so any web page open in a local browser would be admin: refuse other sites' writes and
+            # WebSockets. Browsers always send Origin there; scripts (curl, OpenTofu) don't and keep working.
+            origin = headers.get("origin")
+            writes = scope["type"] == "websocket" or method not in SAFE_METHODS
+            if writes and ((origin and not _same_origin(origin, headers))
+                           or (not origin and headers.get("sec-fetch-site") in ("cross-site", "same-site"))):
+                return await self._deny(scope, receive, send, 403, "cross-origin request refused")
             return await self.app(scope, receive, send)
 
         public = path in PUBLIC or bool(PUBLIC_RE.match(path))

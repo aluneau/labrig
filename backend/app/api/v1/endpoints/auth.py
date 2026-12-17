@@ -1,6 +1,7 @@
 """Login / logout / status and API tokens (docs/auth.md)"""
 import asyncio
 import pwd
+from datetime import datetime
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -70,7 +71,7 @@ async def login(request: Request, response: Response, body: Optional[LoginReques
         username, role = user.name, user.role
     else:
         name = body.username.strip()
-        wait = limiter.retry_after(ip, name)
+        wait = limiter.attempt(ip, name)  # counted as a failure until it succeeds
         if wait:
             audit_log.info(f"login throttled user={name} ip={ip} retry_after={wait}s")
             raise HTTPException(status_code=429, detail=f"Too many failed attempts: try again in {wait} s",
@@ -91,7 +92,6 @@ async def login(request: Request, response: Response, body: Optional[LoginReques
         else:
             ok, reason = await run_in_threadpool(auth_service.check_password, username, body.password)
         if not ok:
-            limiter.failed(ip, name)
             await asyncio.sleep(max(0.0, FAILURE_FLOOR - (loop.time() - started)))
             audit_log.info(f"login failed user={name} ip={ip}: {reason}")
             raise HTTPException(status_code=401, detail="Invalid user name or password, or the account is not in "
@@ -125,6 +125,18 @@ def _require_enabled():
                                                     "API tokens are not needed")
 
 
+def _caller_token_expiry(db: Session, user: AuthUser) -> Optional[datetime]:
+    """When the API token of this request expires (None: never, or a browser session)"""
+    row = db.get(ApiToken, user.token_id) if user.via == "token" and user.token_id else None
+    return row.expires_at if row else None
+
+
+def _refuse_expiring(db: Session, user: AuthUser) -> None:
+    if _caller_token_expiry(db, user) is not None:
+        raise HTTPException(status_code=403, detail="This API token expires: it can't get the default token, "
+                                                    "which never does (log in, or use a token without expiry)")
+
+
 @router.get("/tokens", response_model=List[TokenOut])
 def list_tokens(request: Request, all_users: bool = Query(False, alias="all"), db: Session = Depends(get_db)):
     """My tokens; admins can list everyone's with ?all=true"""
@@ -137,10 +149,15 @@ def list_tokens(request: Request, all_users: bool = Query(False, alias="all"), d
 
 @router.post("/tokens", response_model=TokenCreated, status_code=201)
 def create_token(data: TokenCreate, request: Request, db: Session = Depends(get_db)):
-    """New token for the current user. The token is in this response only (stored hashed)."""
+    """New token for the current user. The token is in this response only (stored hashed). Made with an API
+    token that expires, it expires at the same time at the latest."""
     _require_enabled()
     user = require_user(request)
-    row, value = auth_service.create_token(db, user.name, data.name.strip(), data.expires_days)
+    days, limit = data.expires_days, _caller_token_expiry(db, user)
+    if limit is not None:
+        left = max((limit - datetime.utcnow()).total_seconds(), 1) / 86400
+        days = min(days, left) if days else left
+    row, value = auth_service.create_token(db, user.name, data.name.strip(), days)
     audit_log.info(f"token created id={row.id} name={row.name!r} user={user.name}")
     return TokenCreated(**TokenOut.model_validate(row).model_dump(), token=value)
 
@@ -151,6 +168,7 @@ def get_cli_token(request: Request, db: Session = Depends(get_db)):
     (kubeconfig downloads...). Same value until rotated (POST) or revoked."""
     _require_enabled()
     user = require_user(request)
+    _refuse_expiring(db, user)
     row, value, created = auth_service.cli_token(db, user.name)
     if created:
         audit_log.info(f"cli token created id={row.id} user={user.name}")
@@ -162,6 +180,7 @@ def rotate_cli_token(request: Request, db: Session = Depends(get_db)):
     """Rotate my default token (name "cli", no expiry): the previous value stops working."""
     _require_enabled()
     user = require_user(request)
+    _refuse_expiring(db, user)
     row, value = auth_service.rotate_cli_token(db, user.name)
     audit_log.info(f"cli token rotated id={row.id} user={user.name}")
     return TokenCreated(**TokenOut.model_validate(row).model_dump(), token=value)

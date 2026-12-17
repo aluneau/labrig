@@ -124,9 +124,10 @@ class Settings(BaseSettings):
     # BGP announce ranges) is a free /64 of this ULA range, unique on the host
     IPV6_ULA_POOL: str = "fd00:564d:4d00::/48"
 
-    # Address VNC consoles listen on. 127.0.0.1 keeps them local to the host;
-    # set to 0.0.0.0 to reach them from the LAN (they have no password).
-    VNC_LISTEN: str = "127.0.0.1"
+    # VNC consoles of new VMs. none = no port at all: only the app (and other libvirt clients, e.g. virt-manager)
+    # can open them. An address = a TCP port there WITHOUT password: 127.0.0.1 for every local account of the
+    # host, 0.0.0.0 for the whole LAN; routers then get no console autologin.
+    VNC_LISTEN: str = "none"
 
     # CORS (also the extra origins accepted on cookie-authenticated WebSockets / writes). Empty by default: a
     # listed origin gets full credentialed access with the session cookie, and localhost:<any port> is the
@@ -154,6 +155,10 @@ class Settings(BaseSettings):
     AUTH_SESSION_MAX_DAYS: float = 7
     # Secure flag on the session cookie: auto = when the request came over https
     AUTH_COOKIE_SECURE: str = "auto"
+
+    @property
+    def private_consoles(self) -> bool:
+        return self.VNC_LISTEN.strip().lower() in ("", "none")
 
 
 settings = Settings()

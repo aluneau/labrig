@@ -538,8 +538,7 @@ class SpokeService:
             host = baremetal_service.get_host(db, int(node["host_id"]))
             if host is None:
                 raise ValueError(f"Bare-metal host {node['host_id']} not found")
-            if host.cluster_name:
-                raise ValueError(f"Host '{host.name}' already backs cluster '{host.cluster_name}'")
+            baremetal_service.check_free(db, host)
             if host.status not in ("available", "error"):
                 raise ValueError(f"Host '{host.name}' is {host.status}: it must be available")
             if not host.boot_mac:

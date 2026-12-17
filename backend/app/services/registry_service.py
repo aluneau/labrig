@@ -446,13 +446,15 @@ def _sync_ca(db: Session, group: Group, ca: Optional[str]) -> None:
     """Store the registry CA in the spec (and the router's metadata), like the WireGuard public key"""
     if not ca:
         return
-    db.refresh(group)
-    spec = _spec(group)
-    if spec.router.registry.ca_pem == ca:
-        return
-    spec.router.registry.ca_pem = ca
-    group.spec = spec.model_dump(mode="json")
-    db.commit()
+    from app.services.group_service import group_service
+    with group_service._lock(group.name):
+        db.refresh(group)
+        spec = _spec(group)
+        if spec.router.registry.ca_pem == ca:
+            return
+        spec.router.registry.ca_pem = ca
+        group.spec = spec.model_dump(mode="json")
+        db.commit()
     rtr = _rtr(group)
     try:
         libvirt_client.set_domain_group_metadata(rtr, spec.name, "router", spec=group.spec)

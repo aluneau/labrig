@@ -109,11 +109,10 @@ const VMOverview: React.FC<DetailsProps> = ({ vmId, uuid, onError }) => {
       <DescriptionListGroup>
         <DescriptionListTerm>VNC console</DescriptionListTerm>
         <DescriptionListDescription>
-          {vnc ? (
+          {vm.status === 'running' || vm.status === 'paused' ? (
             <>
               <Link to={`/vms/${vm.id}/console`}>Open console</Link>
-              {' · '}
-              <ClipboardCopy isReadOnly variant="inline-compact">{vnc}</ClipboardCopy>
+              {vnc && <>{' · '}<ClipboardCopy isReadOnly variant="inline-compact">{vnc}</ClipboardCopy></>}
             </>
           ) : 'Available while running'}
         </DescriptionListDescription>

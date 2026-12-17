@@ -116,8 +116,9 @@ e2e/                  Playwright browser tests against the real app (see below)
 - **Live updates**: libvirt events (domain lifecycle/reboot, network, pool) and task progress →
   `event_bus.publish` → `GET /api/v1/events` (SSE). Frontend subscribes with `useLiveEvents([...kinds])`;
   polling is only a slow safety net. DHCP leases have no events (NetworkDetail polls every 10 s).
-- **VNC**: VM consoles listen on 127.0.0.1 (`VNC_LISTEN`); the browser connects through the
-  `/api/v1/vms/{id}/vnc` WebSocket bridge. noVNC sends scancodes, so the guest keyboard layout matters
+- **VNC**: VM consoles have no port (`VNC_LISTEN=none`: `<listen type='none'>`, opened with `openGraphicsFD`; an address =
+  a port without password); lab / cluster VMs with a port lose it at their next cold start (`_make_console_private`). The
+  browser connects through the `/api/v1/vms/{id}/vnc` WebSocket bridge. noVNC sends scancodes, so the guest keyboard layout matters
   (cloud-init `keyboard` option, defaults to the browser locale). Scaling is ours (`consoleScale` in
   VncConsole hooks noVNC's `Display.autoscale/_rescale`): nearest-neighbour + snap to whole device pixels
   whenever not downscaling, smooth only when shrinking; noVNC's fractional smooth fit dimmed 1-px console
@@ -172,7 +173,9 @@ e2e/                  Playwright browser tests against the real app (see below)
   `<metadata><vmm:group name role member/>`; the router's also holds the full spec, so `sync_groups()`
   rebuilds the DB. Deletes only touch objects whose metadata names the group. Spec changes are pushed with
   guest-file-write + guest-exec (EL qemu-ga is unrestricted by a systemd drop-in, its SELinux domain made
-  permissive). Router readiness = `/var/lib/vmm-router/ready` + dnsmasq active. `vlans` and flavour
+  permissive). Router readiness = `/var/lib/vmm-router/ready` + dnsmasq active. The router console (tty1) autologins as the group's
+  cloud-init user (passwordless sudo; root stays locked; that user has no password by default), only while its console has no
+  port. Spec edits read + save the stored spec under `_editing()` (re-entrant group lock, `db.refresh`). `vlans` and flavour
   `vyos` are in the schema but rejected by the backends ("not supported yet").
   `spec.dhcp_hosts` = static reservations of non-member machines (`dhcp-host=` + `host-record=` lines,
   validated against router/member IPs/MACs/names in `GroupSpec`). Leases are read from the router's

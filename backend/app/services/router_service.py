@@ -10,11 +10,13 @@ Flavours: "el" (EL cloud image + dnsmasq + nftables + WireGuard + FRR/BGP) is im
 The vlans block is rejected by validate() until a backend renders it (NM VLAN keyfiles for "el").
 """
 import ipaddress
+import os
 from dataclasses import dataclass, field
 from typing import Dict, List
 
 import yaml
 
+from app.config import settings
 from app.schemas.group import DNSRecord, GroupSpec
 from app.services import registry_router, router_cases
 from app.services import router_ipv6 as v6
@@ -46,6 +48,11 @@ rm -f "$TMP/vmm-reserved" "$TMP/vmm-leases"
 # router never OOMs while installing packages (see ROUTER_MEMORY_DEFAULT in schemas/group.py)
 SWAP_SIZE = "1G"
 STATE_DIR = "/var/lib/vmm-router"
+# The router's console logs in as the group's user (passwordless sudo from cloud-init; root stays locked):
+# that user has no password unless one was set, so there would be no way in at all. Only when the console is
+# private (VNC_LISTEN=none: reachable through the app's bridge, not viewers): a VNC port has no password.
+CONSOLE_AUTOLOGIN = "/etc/systemd/system/getty@tty1.service.d/vmm-autologin.conf"
+NO_AUTOLOGIN = "# no console autologin: this console is on a VNC port without password\n"
 V6ONLY_TAG = "vmm-v6only"  # dnsmasq tag of IPv6-only reservations (IPv6-only OpenShift nodes)
 
 
@@ -413,10 +420,30 @@ class ELRouterBackend(RouterBackend):
                     " && systemctl restart chronyd; }; true; }; ")
         return cmd.rstrip("; ")
 
+    @staticmethod
+    def console_autologin_conf(spec: GroupSpec) -> str:
+        if not settings.private_consoles:
+            return NO_AUTOLOGIN
+        user = spec.cloud_init.username
+        if not user:
+            return "# no console autologin: the group has no user\n"
+        return f"[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin {user} --noclear %I $TERM\n"
+
+    @staticmethod
+    def _console_apply(spec: GroupSpec) -> str:
+        """Console autologin: dropped when the user doesn't exist (created by cloud-init at first boot only,
+        a later rename doesn't create it); the getty restarts only when the drop-in changed"""
+        mark, user = f"{STATE_DIR}/console-autologin", spec.cloud_init.username
+        guard = (f"id -u {user} >/dev/null 2>&1 || echo '# no console autologin: no user {user}' > {CONSOLE_AUTOLOGIN}; "
+                 if user else "")
+        return (f"{{ {guard}restorecon -R {os.path.dirname(CONSOLE_AUTOLOGIN)} 2>/dev/null;"
+                f" cmp -s {CONSOLE_AUTOLOGIN} {mark} || {{ systemctl daemon-reload && systemctl restart getty@tty1"
+                f" && mkdir -p {STATE_DIR} && cp {CONSOLE_AUTOLOGIN} {mark}; }}; true; }}")
+
     def apply_command(self, spec: GroupSpec) -> str:
         # IPv6 (router_ipv6) first: dnsmasq needs the LAN's IPv6 address; a failure fails the apply at the end
         # (no `exit`: the first boot runs this inside cloud-init's runcmd script)
-        base = (f"{self.ntp_command(spec)}; v6fail=; {{ {v6.apply_command(spec)}; }} || v6fail=1; "
+        base = (f"{self.ntp_command(spec)}; {self._console_apply(spec)}; v6fail=; {{ {v6.apply_command(spec)}; }} || v6fail=1; "
                 "restorecon -R /etc/dnsmasq.d /etc/nftables 2>/dev/null; "
                 f"nft -f {NFT_CONF} && systemctl stop dnsmasq && {{ sh {PRUNE_LEASES} || true; }}; "
                 "systemctl start dnsmasq && systemctl is-active dnsmasq"
@@ -442,7 +469,8 @@ class ELRouterBackend(RouterBackend):
     def files(self, spec: GroupSpec) -> Dict[str, str]:
         """Spec-dependent files, re-rendered and pushed on every change"""
         files = {DNSMASQ_CONF: self.dnsmasq_conf(spec), NFT_CONF: self.nft_conf(spec),
-                 HAPROXY_CONF: self.haproxy_conf(spec), PRUNE_LEASES: _PRUNE_LEASES_SH}
+                 HAPROXY_CONF: self.haproxy_conf(spec), PRUNE_LEASES: _PRUNE_LEASES_SH,
+                 CONSOLE_AUTOLOGIN: self.console_autologin_conf(spec)}
         if spec.router.wireguard is not None:
             files[WG_CONF] = self.wg_conf(spec)
         if spec.router.bgp is not None:
@@ -505,6 +533,7 @@ class ELRouterBackend(RouterBackend):
             "systemctl enable nftables && systemctl restart nftables",
             "systemctl enable dnsmasq && systemctl restart dnsmasq",
             self.ntp_command(spec),
+            f"{self._console_apply(spec)} || true",
             *([f"{self.apply_command(spec)} || true"] if spec.load_balancers or self._wg(spec) or self._bgp(spec)
               or router_cases.needs_first_boot_apply(spec) or spec.ipv6_prefix() else []),
             f"mkdir -p {STATE_DIR}",

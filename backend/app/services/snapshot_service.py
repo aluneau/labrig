@@ -347,9 +347,11 @@ class SnapshotService:
         """The DB spec follows the reverted router (its metadata holds the spec of the snapshot's time)"""
         from app.services import group_service as gs
         from app.services import wireguard_service as wgs
-        group.spec = spec.model_dump(mode="json")
-        group.config_applied, group.config_error = True, None
-        db.commit()
+        with gs.group_service._lock(group.name):
+            db.refresh(group)
+            group.spec = spec.model_dump(mode="json")
+            group.config_applied, group.config_error = True, None
+            db.commit()
         gs.group_service._sync_member_rows(db, group, spec)
         wgs.reconcile(db)
         gs._bmc_reconcile(db)

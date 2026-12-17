@@ -163,6 +163,10 @@ virsh_root domcapabilities --virttype kvm >/dev/null 2>&1 && ok "libvirt is runn
   || warn "libvirt runs but reports no KVM emulator; check QEMU installation and /dev/kvm"
 
 # ---------------------------------------------------------------------------
+# Installer ISOs of physical servers: built by the root helper, which only accepts this folder (any install mode)
+[ -d /var/lib/vm-manager ] || $SUDO install -d -m 0755 /var/lib/vm-manager
+$SUDO install -d -m 0700 -o "$TARGET_USER" -g "$TARGET_GROUP" /var/lib/vm-manager/bmh-installs
+
 step "Allowing $TARGET_USER to manage VMs (libvirt group)"
 getent group libvirt >/dev/null || die "group 'libvirt' does not exist (libvirt packaging issue)"
 if [ "$TARGET_USER" = root ] || id -nG "$TARGET_USER" | tr ' ' '\n' | grep -qx libvirt; then
@@ -492,7 +496,7 @@ EOF
   fi
   if [ "$RELEASE" = 1 ]; then
     # settings of later updates (vm-manager-update reads them back)
-    args="--listen $LISTEN --port $PORT --wg-ports $WG_PORTS --bmc-ports $BMC_PORTS"; [ "$AT_BOOT" = 1 ] || args="$args --no-boot"
+    args="--listen $LISTEN --port $PORT --wg-ports $WG_PORTS --bmc-ports $BMC_PORTS --git-ports $GIT_PORTS"; [ "$AT_BOOT" = 1 ] || args="$args --no-boot"
     printf 'REPO=%s\nCHANNEL=%s\nSERVICE=%s\nUSER=%s\nHOST=%s\nPORT=%s\nSETUP_ARGS=%s\n' \
       "$REPO" "$CHANNEL" "$SERVICE_NAME" "$TARGET_USER" "$LISTEN" "$PORT" "$args" | $SUDO tee /etc/vm-manager/update.conf >/dev/null
     $SUDO chmod 0644 /etc/vm-manager/update.conf

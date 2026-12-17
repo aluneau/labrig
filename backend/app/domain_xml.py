@@ -14,6 +14,26 @@ from xml.sax.saxutils import escape, quoteattr
 BOOT_DEVICES = ("hd", "cdrom", "network")
 
 
+def is_lab_vm(root: ET.Element) -> bool:
+    """Router / member of a lab group or cluster node: carries the app's metadata"""
+    metadata = root.find("metadata")
+    return metadata is not None and any(
+        "vm-manager" in el.tag.partition("}")[0] for el in metadata)
+
+
+def make_console_private(root: ET.Element) -> bool:
+    """VNC console without any TCP port (reached through libvirt); False when there is nothing to change"""
+    graphics = root.find("./devices/graphics[@type='vnc']")
+    if graphics is None or all(el.get("type") == "none" for el in graphics.findall("listen") or [graphics]):
+        return False
+    for attr in ("port", "autoport", "listen", "websocket"):
+        graphics.attrib.pop(attr, None)
+    for el in graphics.findall("listen"):
+        graphics.remove(el)
+    ET.SubElement(graphics, "listen", type="none")
+    return True
+
+
 def is_seed(path: Optional[str]) -> bool:
     """Our generated cloud-init NoCloud seed (never the user's CD-ROM)"""
     return bool(path) and path.endswith("-cidata.iso")

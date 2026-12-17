@@ -16,7 +16,7 @@ from typing import List, Optional
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models.bmh import BareMetalHost
+from app.models.bmh import BareMetalHost, BareMetalInstall
 from app.schemas.bmh import BareMetalHostCreate, BareMetalHostUpdate
 from app.services.bmc import BMCError, RedfishBMC
 
@@ -92,12 +92,23 @@ class BareMetalService:
         db.refresh(host)
         return host
 
+    def check_free(self, db: Session, host: BareMetalHost) -> None:
+        """Refuse (ValueError) to touch a host that backs a cluster or is being installed. The install rows are
+        checked too: a BMC that fails to answer once turns the host's status into "error" mid-install."""
+        if host.cluster_name:
+            raise ValueError(f"Host '{host.name}' already backs cluster '{host.cluster_name}'; "
+                             "delete the cluster first")
+        install = db.query(BareMetalInstall).filter(BareMetalInstall.host_id == host.id,
+                                                    BareMetalInstall.status.in_(("pending", "booting"))).first()
+        if install is not None:
+            raise ValueError(f"Linux install '{install.name}' is running on host '{host.name}': "
+                             "wait for it or cancel it first")
+
     def delete_host(self, db: Session, bmh_id: int) -> bool:
         host = self.get_host(db, bmh_id)
         if not host:
             return False
-        if host.cluster_name:
-            raise ValueError(f"'{host.name}' is a node of cluster '{host.cluster_name}'; delete the cluster first")
+        self.check_free(db, host)
         # Leave the physical machine in a clean state: eject any media and power it off (best effort — an
         # unreachable BMC must not block removing the host from the app).
         try:
@@ -116,12 +127,11 @@ class BareMetalService:
 
     def reset(self, db: Session, bmh_id: int, wipe: bool = True) -> Optional[BareMetalHost]:
         """Decommission a host: eject media, optionally wipe its disks, and power it off. Refuses while the
-        host backs a cluster. `wipe` runs the BMC's disk erase (Dell iDRAC only)."""
+        host backs a cluster or is being installed. `wipe` runs the BMC's disk erase (Dell iDRAC only)."""
         host = self.get_host(db, bmh_id)
         if not host:
             return None
-        if host.cluster_name:
-            raise ValueError(f"'{host.name}' backs cluster '{host.cluster_name}'; delete the cluster first")
+        self.check_free(db, host)
         bmc = self.client(db, host)
         bmc.eject_media()
         bmc.clear_boot_override()

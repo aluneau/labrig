@@ -237,6 +237,7 @@ def run_setup(release, c, extra=()):
 
 def healthy(c, version, timeout=120):
     host = c["HOST"] if c["HOST"] not in ("0.0.0.0", "::", "") else "127.0.0.1"
+    host = f"[{host}]" if ":" in host else host
     url = f"http://{host}:{c['PORT']}/health"
     end = time.time() + timeout
     while time.time() < end:
@@ -270,13 +271,13 @@ def prune():
 
 def activate(c, version, rollback_to):
     """Switch current to version, restart, health check; switch back on failure"""
-    if rollback_to:
-        switch(PREVIOUS, rollback_to)
     switch(CURRENT, version)
     log(f"current -> {version}, restarting {c['SERVICE']}")
     restart(c)
     if healthy(c, version):
         log(f"{version} is up")
+        if rollback_to:  # only now: after a failed update, rollback still goes to the last release that worked
+            switch(PREVIOUS, rollback_to)
         return
     if not rollback_to:
         raise Fail(f"{version} did not come up (journalctl -u {c['SERVICE']})")
@@ -305,7 +306,11 @@ def cmd_install(a):
         extra += ["--import-data", os.path.abspath(a.import_data)]
     c["SETUP_ARGS"] = " ".join(shlex.quote(x) for x in a.setup_args)
     c["CHANNEL"] = a.channel or c["CHANNEL"]
-    run_setup(release, {**c, "SETUP_ARGS": ""}, extra + ["--channel", c["CHANNEL"], "--repo", c["REPO"]])
+    try:
+        run_setup(release, {**c, "SETUP_ARGS": ""}, extra + ["--channel", c["CHANNEL"], "--repo", c["REPO"]])
+    except Fail:
+        os.unlink(CURRENT)  # not installed: the same command can be run again
+        raise
     log(f"installed {rel['version']}")
 
 

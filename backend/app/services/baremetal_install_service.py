@@ -25,14 +25,20 @@ from app.services.helper_service import HelperError, run_helper
 from app.services.storage_service import storage_service
 from app.services.task_service import task_service
 
+INSTALL_ROOT = Path("/var/lib/vm-manager/bmh-installs")  # = BMH_INSTALL_ROOT of scripts/vm-manager-helper
+
 
 class BareMetalInstallService:
     @property
     def _dir(self) -> Path:
-        path = Path(settings.DATA_DIR) / "bmh-installs"
-        path.mkdir(parents=True, exist_ok=True)
-        os.chmod(path, 0o700)
-        return path
+        """Where installer ISOs are built: the only folder the root helper accepts, also when DATA_DIR is
+        elsewhere (git checkout). Made by scripts/setup.sh."""
+        try:
+            INSTALL_ROOT.mkdir(exist_ok=True)
+            os.chmod(INSTALL_ROOT, 0o700)
+        except OSError as e:
+            raise ValueError(f"{INSTALL_ROOT} is not usable ({e.strerror}): run scripts/setup.sh again")
+        return INSTALL_ROOT
 
     @staticmethod
     def _ks(data: BareMetalLinuxInstall, done_url: str) -> str:
@@ -81,11 +87,9 @@ class BareMetalInstallService:
         return f"{ip}:{settings.PORT}"
 
     def create(self, db: Session, host: BareMetalHost, data: BareMetalLinuxInstall):
-        if host.cluster_name or host.status not in ("available", "error"):
+        baremetal_service.check_free(db, host)
+        if host.status not in ("available", "error"):
             raise ValueError(f"{host.name} is not available for a Linux install")
-        if db.query(BareMetalInstall).filter(BareMetalInstall.host_id == host.id,
-                                              BareMetalInstall.status.in_(("pending", "booting"))).first():
-            raise ValueError(f"{host.name} already has an active install")
         if not shutil.which("mkksiso"):
             raise ValueError("mkksiso is not installed; install lorax on the VM Manager host")
         source = self._source_iso(db, data.iso_name)
@@ -102,6 +106,22 @@ class BareMetalInstallService:
             target_name=host.name, description=f"Anaconda installer {source.name}"), self._boot, install.id, data)
 
     def _boot(self, db: Session, task, install_id: int, data: BareMetalLinuxInstall):
+        try:
+            return self._build_and_boot(db, task, install_id, data)
+        except Exception as e:  # whatever failed, the host must not stay "provisioning"
+            db.rollback()
+            install = db.get(BareMetalInstall, install_id)
+            if install is not None:
+                db.refresh(install)
+            if install is not None and install.status in ("pending", "booting"):
+                host = db.get(BareMetalHost, install.host_id)
+                install.status, install.status_message = "error", str(e)
+                if host is not None:
+                    host.status, host.status_message = "error", str(e)
+                db.commit()
+            raise
+
+    def _build_and_boot(self, db: Session, task, install_id: int, data: BareMetalLinuxInstall):
         install = db.get(BareMetalInstall, install_id)
         host = db.get(BareMetalHost, install.host_id)
         if not install or not host:
@@ -115,22 +135,19 @@ class BareMetalInstallService:
             run_helper(["build-bmh-iso", install.installer_iso, str(ks), str(output), str(os.getuid())],
                        timeout=30 * 60)
         except HelperError as e:
-            install.status, install.status_message = "error", e.detail
-            host.status, host.status_message = "error", e.detail
-            db.commit()
             raise RuntimeError(e.detail) from e
         if not output.is_file():
             raise RuntimeError("The privileged ISO build completed without an installer ISO")
         task_service.update_progress(db, task.id, 70)
+        db.refresh(install)
+        if install.status != "pending":  # cancelled while the ISO was being built
+            raise RuntimeError("The install was cancelled")
         url = f"{base}/installer.iso"
         try:
             bmc = baremetal_service.client(db, host)
             bmc.boot_iso_once(url)
             bmc.verify_power_on()
         except BMCError as e:
-            install.status, install.status_message = "error", str(e)
-            host.status, host.status_message = "error", str(e)
-            db.commit()
             raise RuntimeError(str(e)) from e
         install.status, install.status_message = "booting", "Installer ISO mounted; watch the BMC console"
         host.status_message = install.status_message

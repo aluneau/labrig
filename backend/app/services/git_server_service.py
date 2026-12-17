@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -165,18 +166,20 @@ def ensure_binary() -> Path:
     version = settings.GITEA_VERSION
     base = f"https://dl.gitea.com/gitea/{version}/gitea-{version}-linux-amd64"
     logger.info(f"Downloading Gitea {version} ({base})")
-    _download(base, binary)
-    try:
-        want = urllib.request.urlopen(urllib.request.Request(
-            base + ".sha256", headers={"Accept-Encoding": "identity", "User-Agent": "vm-manager"}),
-            timeout=60).read().decode().split()[0]
-        got = hashlib.sha256(binary.read_bytes()).hexdigest()
-        if want and got != want:
-            binary.unlink(missing_ok=True)
-            raise RuntimeError(f"Gitea {version} checksum mismatch (expected {want}, got {got})")
-    except urllib.error.URLError as e:  # no checksum published: keep the binary, log it
-        logger.warning(f"Could not verify the Gitea checksum: {e}")
-    binary.chmod(0o755)
+    headers = {"Accept-Encoding": "identity", "User-Agent": "vm-manager"}
+    try:  # first: without its checksum the binary is never installed
+        want = urllib.request.urlopen(urllib.request.Request(base + ".sha256", headers=headers),
+                                      timeout=60).read().decode().split()[0].lower()
+    except (OSError, IndexError, UnicodeDecodeError) as e:
+        raise RuntimeError(f"Could not get the checksum of Gitea {version}, not installing it: {e}")
+    unverified = binary.with_suffix(".unverified")
+    _download(base, unverified)
+    got = hashlib.sha256(unverified.read_bytes()).hexdigest()
+    if got != want:
+        unverified.unlink()
+        raise RuntimeError(f"Gitea {version} checksum mismatch (expected {want}, got {got})")
+    unverified.chmod(0o755)
+    unverified.replace(binary)
     return binary
 
 
@@ -264,15 +267,31 @@ def _change_password(password: str) -> subprocess.CompletedProcess:
     return out
 
 
-def _ensure_admin(password: str) -> None:
-    """Create the admin user, or set its password when it already exists (it may have been rotated while the
-    server was stopped: the app must still push with the stored one)."""
-    out = _gitea(["admin", "user", "create", "--admin", "--username", ADMIN_USER, "--password", password,
+def _set_password(port: int, current: str, new: str) -> bool:
+    """Change the admin password through the HTTP API (a command line can be read by every local account)"""
+    code, text = _api("PATCH", f"/admin/users/{ADMIN_USER}", port, current,
+                      {"login_name": ADMIN_USER, "source_id": 0, "password": new, "must_change_password": False})
+    if code != 200:
+        logger.warning(f"Gitea admin password: HTTP {code}")
+    return code == 200
+
+
+def _ensure_admin(port: int, password: str) -> None:
+    """Create the admin user, or set its password when it already exists with another one (rotated while the
+    server was stopped). Gitea must be running. The gitea command only ever sees a temporary password, replaced
+    at once through the API."""
+    if _api("GET", "/user", port, password)[0] == 200:
+        return
+    out = _gitea(["admin", "user", "create", "--admin", "--username", ADMIN_USER, "--random-password",
                   "--email", f"{ADMIN_USER}@localhost", "--must-change-password=false"])
-    if out.returncode != 0:
-        reset = _change_password(password)
-        if reset.returncode != 0:
-            logger.warning(f"Gitea admin bootstrap: {(reset.stderr or reset.stdout or out.stderr).strip()[-300:]}")
+    made = re.search(r"generated random password is '([^']+)'", out.stdout)
+    if out.returncode == 0 and made:
+        temporary = made.group(1)
+    else:
+        temporary = secrets.token_urlsafe(16)
+        out = _change_password(temporary)
+    if out.returncode != 0 or not _set_password(port, temporary, password):
+        raise RuntimeError(f"Could not set up the Gitea admin: {(out.stderr or out.stdout).strip()[-300:]}")
 
 
 # ------------------------------------------------------------------------------------------------ HTTP API
@@ -393,11 +412,11 @@ def ensure_ready(timeout: int = 120) -> Dict[str, Any]:
     ensure_binary()
     _write_config(port)
     _migrate()            # create the DB schema before touching users
-    _ensure_admin(password)
     supervisor.start(port)
     if not _wait_up(port, time.monotonic() + timeout):
         raise RuntimeError(f"The Gitea git server did not answer on :{port} within {timeout}s "
                            f"(see {base_dir()/'gitea.out'})")
+    _ensure_admin(port, password)
     _ensure_repo(port, password)
     global _last_error
     _last_error = None
@@ -412,10 +431,20 @@ def running() -> bool:
 
 
 def push_url() -> str:
-    """The authenticated loopback URL the app fetches from / pushes to (never shown or logged: see redact)."""
+    """The loopback URL the app fetches from / pushes to; git needs git_auth_env() for the password"""
     state = ensure_ready()
-    port, password = int(state["port"]), state["password"]
-    return f"http://{ADMIN_USER}:{urllib.parse.quote(password, safe='')}@127.0.0.1:{port}/{ADMIN_USER}/{REPO_NAME}.git"
+    return f"http://127.0.0.1:{int(state['port'])}/{ADMIN_USER}/{REPO_NAME}.git"
+
+
+def git_auth_env() -> Dict[str, str]:
+    """The admin login for git, limited to the in-lab server. In the environment: unlike the URL or any other
+    argument, other local accounts can't read it."""
+    state = _load_state()
+    if not state.get("password") or not state.get("port"):
+        return {}
+    login = base64.b64encode(f"{ADMIN_USER}:{state['password']}".encode()).decode()
+    return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.http://127.0.0.1:{int(state['port'])}/.extraHeader",
+            "GIT_CONFIG_VALUE_0": f"Authorization: Basic {login}"}
 
 
 def redact(text: str) -> str:
@@ -427,8 +456,8 @@ def redact(text: str) -> str:
 
 
 def _run_git(local_repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(local_repo), *args], capture_output=True, text=True, env=_ENV,
-                          timeout=120, check=False)
+    return subprocess.run(["git", "-C", str(local_repo), *args], capture_output=True, text=True,
+                          env={**_ENV, **git_auth_env()}, timeout=120, check=False)
 
 
 def push(local_repo: Path) -> str:
@@ -482,12 +511,12 @@ def admin_credentials(reset: bool = False) -> Dict[str, Any]:
         raise RuntimeError(problem)
     state = _credentials()  # makes a password + picks a port on first use
     if reset:
-        state["password"] = secrets.token_urlsafe(16)
+        previous, state["password"] = state["password"], secrets.token_urlsafe(16)
         _save_state(state)
-        if supervisor.running():
-            out = _change_password(state["password"])
-            if out.returncode != 0:  # not created yet (e.g. only picked a port): create the admin now
-                _ensure_admin(state["password"])
+        port = int(state["port"])
+        # a stopped server takes the new password at its next start (_ensure_admin)
+        if _port_alive(port) and not _set_password(port, previous, state["password"]):
+            _ensure_admin(port, state["password"])
     # The password is a runtime-generated secret (secrets.token_urlsafe, stored 0600 in state.json),
     # never a hardcoded credential — but a one-line {"username", "password"} dict literal trips generic
     # secret scanners (false positive), so set the password key on its own statement.

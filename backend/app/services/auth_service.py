@@ -168,40 +168,51 @@ class LoginLimiter:
         self._ips: Dict[str, List[float]] = {}
         self._users: Dict[str, Tuple[int, float]] = {}  # user -> (failures from any IP, blocked until)
 
-    def retry_after(self, ip: str, username: str) -> int:
-        """Seconds to wait before another attempt is allowed (0 = now)"""
-        now = time.time()
+    def attempt(self, ip: str, username: str) -> int:
+        """Seconds to wait before another attempt is allowed; 0 = go on, and the attempt is already counted as
+        a failure (succeeded() takes it back). Checked and counted in one step: the password check is slow, so
+        parallel logins would otherwise all pass before the first failure is recorded."""
         with self._lock:
-            recent = [t for t in self._ips.get(ip, []) if now - t < self.IP_WINDOW]
-            self._ips[ip] = recent
-            if len(recent) >= self.IP_MAX:
-                return int(recent[0] + self.IP_WINDOW - now) + 1
-            _, until = self._pairs.get((ip, username.lower()), (0, 0.0))
-            _, user_until = self._users.get(username.lower(), (0, 0.0))
-            return max(0, int(max(until, user_until) - now + 0.999))
+            wait = self._retry_after(ip, username)
+            if not wait:
+                self._failed(ip, username)
+            return wait
 
-    def failed(self, ip: str, username: str) -> None:
+    def _retry_after(self, ip: str, username: str) -> int:
         now = time.time()
-        with self._lock:
-            key = (ip, username.lower())
-            count, _ = self._pairs.get(key, (0, 0.0))
-            count += 1
-            delay = 0 if count < self.FREE_FAILURES else min(self.MAX_DELAY, 2 ** (count - self.FREE_FAILURES + 1))
-            self._pairs[key] = (count, now + delay)
-            self._ips.setdefault(ip, []).append(now)
-            user = username.lower()
-            count, _ = self._users.get(user, (0, 0.0))
-            count += 1
-            free = self.USER_FREE_FAILURES
-            delay = 0 if count < free else min(self.MAX_DELAY, 2 ** (count - free + 1))
-            self._users[user] = (count, now + delay)
-            if len(self._pairs) > 10000:  # bound memory
-                self._pairs = {k: v for k, v in self._pairs.items() if v[1] > now}
-            if len(self._users) > 10000:
-                self._users = {k: v for k, v in self._users.items() if v[1] > now}
+        recent = [t for t in self._ips.get(ip, []) if now - t < self.IP_WINDOW]
+        self._ips[ip] = recent
+        if len(recent) >= self.IP_MAX:
+            return int(recent[0] + self.IP_WINDOW - now) + 1
+        _, until = self._pairs.get((ip, username.lower()), (0, 0.0))
+        _, user_until = self._users.get(username.lower(), (0, 0.0))
+        return max(0, int(max(until, user_until) - now + 0.999))
+
+    def _failed(self, ip: str, username: str) -> None:
+        now = time.time()
+        key = (ip, username.lower())
+        count, _ = self._pairs.get(key, (0, 0.0))
+        count += 1
+        delay = 0 if count < self.FREE_FAILURES else min(self.MAX_DELAY, 2 ** (count - self.FREE_FAILURES + 1))
+        self._pairs[key] = (count, now + delay)
+        self._ips.setdefault(ip, []).append(now)
+        user = username.lower()
+        count, _ = self._users.get(user, (0, 0.0))
+        count += 1
+        free = self.USER_FREE_FAILURES
+        delay = 0 if count < free else min(self.MAX_DELAY, 2 ** (count - free + 1))
+        self._users[user] = (count, now + delay)
+        if len(self._pairs) > 10000:  # bound memory
+            self._pairs = {k: v for k, v in self._pairs.items() if v[1] > now}
+        if len(self._users) > 10000:
+            self._users = {k: v for k, v in self._users.items() if v[1] > now}
+        if len(self._ips) > 10000:
+            self._ips = {k: v for k, v in self._ips.items() if v and now - v[-1] < self.IP_WINDOW}
 
     def succeeded(self, ip: str, username: str) -> None:
         with self._lock:
+            if self._ips.get(ip):
+                self._ips[ip].pop()  # this attempt, counted by attempt()
             self._pairs.pop((ip, username.lower()), None)
             self._users.pop(username.lower(), None)
 
